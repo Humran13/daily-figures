@@ -46,6 +46,22 @@ FIRST_AUTHORIZED_PAGE = {
     ROLE_SALESPERSON: "/sales.html",
 }
 
+# A section with exactly one possible landing page regardless of role —
+# checked BEFORE the role table below, mirroring static/app-shell.js's
+# `sectionLanding(activeSection) || resolveLanding(role, flags)` priority
+# exactly, so the two never disagree. Finished Goods is deliberately left
+# out: its landing genuinely depends on role (Dashboard vs. the Operator
+# chain), so that case still falls through to the role table. Without
+# this, a role whose own table entry points at a DIFFERENT section's page
+# than the one it's actually logged into (e.g. a Sales Person who also
+# holds a separate Finished Goods grant and is currently using it) would
+# bounce through that other page's own section guard before landing
+# anywhere, instead of going straight to where this session already is.
+SECTION_LANDING = {
+    SECTION_SALES: "/sales.html",
+    SECTION_SPARE_PARTS: "/spare-parts.html",
+}
+
 # Operator's landing page, and the "Home" destination the shared
 # static/app-shell.js mirrors client-side (see its resolveLanding()) —
 # the first enabled+authorized operational book, never Dashboard (Operators
@@ -70,6 +86,9 @@ _DISABLED_MODULE_MESSAGE = "This module is currently disabled. Contact your admi
 def first_authorized_page(user):
     if user is None:
         return "/"
+    section_landing = SECTION_LANDING.get(active_section())
+    if section_landing:
+        return section_landing
     if user.role == ROLE_OPERATOR:
         for module_key, path in OPERATOR_LANDING_CHAIN:
             if ffs.is_enabled(module_key):
@@ -115,8 +134,11 @@ def _guard_page(filename, allowed_roles, module_key=None, section_code=SECTION_F
         # treating this as a login problem.
         return redirect("/")
     if user.role not in allowed_roles:
-        if section_code == SECTION_SPARE_PARTS:
-            return redirect("/spare-parts.html")
+        # first_authorized_page() already checks the active section first
+        # (SECTION_LANDING, above) — reaching here means _wrong_section
+        # just confirmed active_section() equals this exact section_code,
+        # so for Spare Parts/Sales it resolves straight back to this same
+        # section's own landing page without a second, separate rule here.
         return redirect(first_authorized_page(user))
     if module_key and not ffs.is_enabled(module_key):
         return _module_disabled_response(module_key)

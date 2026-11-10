@@ -152,6 +152,20 @@ def create_app():
 
     @app.before_request
     def _enforce_section_by_blueprint():
+        # "/" (webapp/legacy_entries.py's index(), living on legacy_bp
+        # alongside its real Finished-Goods-only API routes purely for
+        # historical reasons) is the one route this blanket section gate
+        # must never cover: it's the app's single login/boot page,
+        # explicitly documented in webapp/routes/pages.py as reachable by
+        # anyone regardless of section, and the ONLY safe fallback target
+        # `_guard_page()`'s own "wrong section" redirects send an already-
+        # authenticated user to. Gating it here silently turned every one
+        # of those redirects into this exact bug: a Sales/Spare-Parts
+        # session landing on "/" got a raw 403 forbidden_section JSON
+        # instead of the real page, whose own client-side boot logic is
+        # what actually sends it on to the right place.
+        if request.path == "/":
+            return None
         required = _SECTION_BY_BLUEPRINT.get(request.blueprint)
         if required:
             return enforce_section(required)
