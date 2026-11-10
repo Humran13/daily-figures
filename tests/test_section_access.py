@@ -137,6 +137,19 @@ def test_wrong_section_direct_page_access_redirects_to_root(app, client, make_us
     res = client.get("/dashboard.html")
     assert res.status_code == 302
     assert res.headers["Location"] == "/"
+    # The redirect target itself must actually load for this session — "/"
+    # (webapp/legacy_entries.py's index(), registered on the Finished-Goods-
+    # gated legacy_entries blueprint purely for historical reasons) used to
+    # be swept up by the same blanket section enforcement every OTHER
+    # blueprint's routes get, so an authenticated non-Finished-Goods session
+    # landing here got a raw 403 `{"error":"forbidden_section"}` instead of
+    # the real page — the exact bug this test exists to catch a regression
+    # of. "/" must stay reachable by any authenticated session regardless of
+    # section: it is the only page whose OWN client-side boot logic reads
+    # the session and sends it on to wherever it actually belongs.
+    root = client.get("/")
+    assert root.status_code == 200
+    assert b"forbidden_section" not in root.data
 
 
 def test_spare_parts_page_requires_spare_parts_session(client, login_as):
@@ -144,6 +157,24 @@ def test_spare_parts_page_requires_spare_parts_session(client, login_as):
     res = client.get("/spare-parts.html")
     assert res.status_code == 302
     assert res.headers["Location"] == "/"
+
+
+def test_root_path_reachable_by_a_sales_person_with_no_explicit_grant(client, make_user):
+    # The exact reported scenario: a Sales Person (automatic Sales-only
+    # access, zero UserSectionAccess rows) directly visiting an unauthorized
+    # Finished-Goods page bounces through "/" — confirm that bounce itself
+    # never shows raw JSON for this role either.
+    make_user("rootsp", "password123", "salesperson")
+    client.post("/api/login", json={"username": "rootsp", "password": "password123", "section": "sales"})
+    wrong_page = client.get("/dashboard.html")
+    assert wrong_page.status_code == 302
+    assert wrong_page.headers["Location"] == "/"
+    root = client.get("/")
+    assert root.status_code == 200
+    assert b"forbidden_section" not in root.data
+    # And the legacy Finished-Goods API this same blueprint still serves
+    # stays correctly gated — this fix only exempts the bare "/" path.
+    assert client.get("/api/entries").status_code == 403
 
 
 def test_admin_page_reachable_regardless_of_active_section(app, make_user):

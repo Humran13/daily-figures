@@ -7,7 +7,53 @@ const token=()=>crypto.randomUUID?crypto.randomUUID():Date.now()+'-'+Math.random
 const METHOD_LABEL={cash:'Cash',mobile_money:'Mobile Money',bank:'Bank',other:'Other'};
 const ACCOUNT_LABEL={cash:'Cash',mobile_money:'Mobile Money',company:'Company cashier',bank:'Bank',other:'Other'};
 function msg(text,ok=false){const e=$('message');e.textContent=text||'';e.className=text?(ok?'ok':'error'):'';}
-async function api(path,options={}){options.headers={...(options.headers||{}),'Content-Type':'application/json'};const r=await fetch(path,options);const d=await r.json().catch(()=>({error:'Unexpected server response'}));if(!r.ok)throw new Error(d.error||'Request failed');return d;}
+function _recoverFromForbiddenSection(error){
+  if(error!=='forbidden_section')return false;
+  // This session's active section no longer matches Sales - e.g. a tab
+  // left open after switching sections elsewhere in the same browser.
+  // "/" re-resolves to wherever this session actually belongs now,
+  // rather than leaving this page stuck re-showing the same 403 on
+  // every call. A single, one-shot navigation: it never fires again
+  // from here because the page is already leaving.
+  location.href='/';
+  return true;
+}
+async function api(path,options={}){
+  options.headers={...(options.headers||{}),'Content-Type':'application/json'};
+  const r=await fetch(path,options);
+  const d=await r.json().catch(()=>({error:'Unexpected server response'}));
+  if(!r.ok){
+    _recoverFromForbiddenSection(d.error);
+    throw new Error(d.error||'Request failed');
+  }
+  return d;
+}
+// A report/export "link" is never a real <a href> to /api/... - a plain
+// anchor navigates the WHOLE page there, and the moment the server
+// answers with anything other than a file (an expired session, a wrong
+// section, a bad date range) the browser renders that raw JSON as the
+// entire page, exactly like this bug's report described. Fetching it and
+// turning a successful response into a blob download keeps every error
+// response flowing through the normal message banner instead.
+async function downloadReport(url,label){
+  try{
+    const r=await fetch(url);
+    if(!r.ok){
+      const d=await r.json().catch(()=>({error:'Export failed'}));
+      if(_recoverFromForbiddenSection(d.error))return;
+      msg(d.error||'Export failed');
+      return;
+    }
+    const blob=await r.blob();
+    const disposition=r.headers.get('Content-Disposition')||'';
+    const match=/filename="?([^";]+)"?/i.exec(disposition);
+    const filename=match?match[1]:`${label}`;
+    const objectUrl=URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=objectUrl;a.download=filename;document.body.appendChild(a);a.click();a.remove();
+    URL.revokeObjectURL(objectUrl);
+  }catch(e){msg('Could not download this export. Check your connection and try again.');}
+}
 async function withBusy(button,work){if(button)button.disabled=true;try{return await work();}finally{if(button)button.disabled=false;}}
 function profileId(){
   const el=$('profileSelect');
@@ -1123,11 +1169,11 @@ function renderReportLinks(){
     ['Stock-to-sales CSV',reportHref('stock','csv',from,to)],['Stock-to-sales XLSX',reportHref('stock','xlsx',from,to)],['Stock-to-sales PDF',reportHref('stock','pdf',from,to)],
     ['Money received CSV',reportHref('payments','csv',from,to)],['Money received XLSX',reportHref('payments','xlsx',from,to)],['Money received PDF',reportHref('payments','pdf',from,to)],
     ['Expenses CSV',reportHref('expenses','csv',from,to)],['Expenses XLSX',reportHref('expenses','xlsx',from,to)],['Expenses PDF',reportHref('expenses','pdf',from,to)],
-  ].map(([label,href])=>`<a href="${href}">${label}</a>`);
+  ].map(([label,href])=>`<a href="#" data-report-url="${esc(href)}">${label}</a>`);
   const debtorsQuery=profileId()?`?sales_profile_id=${profileId()}`:'';
-  links.push(`<a href="/api/sales/reports/debtors.csv${debtorsQuery}">Debtors CSV</a>`);
-  links.push(`<a href="/api/sales/reports/debtors.xlsx${debtorsQuery}">Debtors XLSX</a>`);
-  links.push(`<a href="/api/sales/reports/debtors.pdf${debtorsQuery}">Debtors PDF</a>`);
+  links.push(`<a href="#" data-report-url="/api/sales/reports/debtors.csv${debtorsQuery}">Debtors CSV</a>`);
+  links.push(`<a href="#" data-report-url="/api/sales/reports/debtors.xlsx${debtorsQuery}">Debtors XLSX</a>`);
+  links.push(`<a href="#" data-report-url="/api/sales/reports/debtors.pdf${debtorsQuery}">Debtors PDF</a>`);
   $('reportLinks').innerHTML=links.join('');
 }
 async function loadHistory(){
@@ -1145,7 +1191,7 @@ async function loadHistory(){
     };
     $('historyList').innerHTML=rows.map(s=>{
       const [tagClass,tagText]=workflowTag(s);
-      return `<div class="list-row"><div class="row-head"><strong>${esc(s.business_date)} · ${esc(s.profile.display_name)}</strong><span class="tag ${tagClass}">${esc(tagText)}</span></div><div class="metrics"><div class="metric"><span>Sales</span><strong>${ugx(s.totals.total_sales_ugx)}</strong></div><div class="metric"><span>Expected cash</span><strong>${ugx(s.totals.expected_cash_ugx)}</strong></div><div class="metric"><span>Cash counted</span><strong>${ugx(s.totals.actual_cash_ugx)}</strong></div><div class="metric"><span>Difference</span><strong>${ugx(s.totals.cash_variance_ugx)}</strong></div></div><a href="/api/sales/reports/reconciliation.csv?date_from=${s.business_date}&date_to=${s.business_date}&sales_profile_id=${s.profile.id}">Reconciliation CSV</a> · <a href="/api/sales/reports/reconciliation.pdf?date_from=${s.business_date}&date_to=${s.business_date}&sales_profile_id=${s.profile.id}">PDF</a></div>`;
+      return `<div class="list-row"><div class="row-head"><strong>${esc(s.business_date)} · ${esc(s.profile.display_name)}</strong><span class="tag ${tagClass}">${esc(tagText)}</span></div><div class="metrics"><div class="metric"><span>Sales</span><strong>${ugx(s.totals.total_sales_ugx)}</strong></div><div class="metric"><span>Expected cash</span><strong>${ugx(s.totals.expected_cash_ugx)}</strong></div><div class="metric"><span>Cash counted</span><strong>${ugx(s.totals.actual_cash_ugx)}</strong></div><div class="metric"><span>Difference</span><strong>${ugx(s.totals.cash_variance_ugx)}</strong></div></div><a href="#" data-report-url="/api/sales/reports/reconciliation.csv?date_from=${s.business_date}&date_to=${s.business_date}&sales_profile_id=${s.profile.id}">Reconciliation CSV</a> · <a href="#" data-report-url="/api/sales/reports/reconciliation.pdf?date_from=${s.business_date}&date_to=${s.business_date}&sales_profile_id=${s.profile.id}">PDF</a></div>`;
     }).join('')||'<p class="empty">No days in this range.</p>';
     renderReportLinks();
   }catch(e){msg(e.message);}
@@ -1234,6 +1280,12 @@ async function addCashAdj(button){
 }
 
 document.addEventListener('click',e=>{
+  const report=e.target.closest('[data-report-url]');
+  if(report){
+    e.preventDefault();
+    downloadReport(report.dataset.reportUrl,report.textContent.trim().replace(/\s+/g,'-').toLowerCase());
+    return;
+  }
   const chip=e.target.closest('[data-expense-suggestion]');
   if(chip){
     $('expenseDescription').value=chip.dataset.expenseSuggestion;
