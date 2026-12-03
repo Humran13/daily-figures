@@ -15,7 +15,7 @@ from webapp.models.machine import Machine, MachineAlias
 from webapp.models.operational_department import SparePartDepartment
 from webapp.models.spare_part import (
     COST_SOURCE_CHINA, COST_SOURCE_LOCAL, COST_SOURCES, SparePart,
-    SparePartMachine, SparePartSupplier, UNITS, current_cost,
+    SparePartMachine, SparePartSupplier, current_cost,
     profit_and_margin,
 )
 from webapp.models.spare_part_category import SparePartCategory
@@ -199,12 +199,11 @@ def create_spare_part(*, name, model=None, size=None, specifications=None, categ
                        china_buying_price=None, local_buying_price=None,
                        preferred_cost_source=None, selling_price=None,
                        location=None, notes=None, machine_ids=None,
-                       critical=False, critical_note=None, safety_stock_override=None):
+                       critical=False, critical_note=None, safety_stock_override=None, user=None):
     name = normalize_text(name)
     if not name:
         raise SparePartError("name is required")
-    if unit and unit not in UNITS:
-        raise SparePartError(f"unit must be one of {UNITS}")
+    unit = _resolve_unit(unit or "pcs", user)
     if category_id is not None and db.session.get(SparePartCategory, category_id) is None:
         raise SparePartError(f"unknown category id {category_id}")
 
@@ -233,7 +232,15 @@ def create_spare_part(*, name, model=None, size=None, specifications=None, categ
     return spare_part
 
 
-def update_spare_part(spare_part, changes, machine_ids=None):
+def _resolve_unit(raw, user=None, allow_unchanged=None):
+    from webapp.services.spare_part_unit_service import SparePartUnitError, resolve_unit
+    try:
+        return resolve_unit(raw, user, allow_unchanged=allow_unchanged)
+    except SparePartUnitError as e:
+        raise SparePartError(str(e)) from None
+
+
+def update_spare_part(spare_part, changes, machine_ids=None, user=None):
     if "name" in changes:
         name = normalize_text(changes["name"])
         if not name:
@@ -251,9 +258,7 @@ def update_spare_part(spare_part, changes, machine_ids=None):
             raise SparePartError(f"unknown category id {category_id}")
         spare_part.category_id = category_id
     if "unit" in changes:
-        if changes["unit"] not in UNITS:
-            raise SparePartError(f"unit must be one of {UNITS}")
-        spare_part.unit = changes["unit"]
+        spare_part.unit = _resolve_unit(changes["unit"], user, allow_unchanged=spare_part.unit)
     if "minimum_stock" in changes:
         spare_part.minimum_stock = changes["minimum_stock"]
     if "safety_stock_override" in changes:

@@ -287,6 +287,139 @@ def void_movement(movement, user, reason):
     return movement
 
 
+EDITABLE_TYPES = (MOVEMENT_STOCK_IN, MOVEMENT_STOCK_OUT)
+NEGATIVE_EDIT_MESSAGE = (
+    "Cannot change this transaction because it would make available stock negative "
+    "after later Stock Out transactions."
+)
+NEGATIVE_DELETE_MESSAGE = (
+    "Cannot delete this transaction because it would make available stock negative "
+    "after later Stock Out transactions."
+)
+
+
+def _apply_effect(spare_part_id, movement_type, quantity, *, reverse=False):
+    """Apply (or reverse) one movement's effect on the concurrency-gate cache.
+    Decreases are conditional, so a change that would drive the balance below
+    zero raises InsufficientStockError and the caller rolls everything back."""
+    decreasing = movement_type in DECREASING_TYPES
+    if reverse:
+        decreasing = not decreasing
+    if decreasing:
+        _decrease_cache(spare_part_id, quantity)
+    else:
+        _increase_cache(spare_part_id, quantity)
+
+
+def _assert_ledger_not_negative(spare_part_ids, message):
+    """Belt and braces: after the change, the ledger (the authority) must
+    still derive a non-negative balance for every affected part."""
+    for spare_part_id in set(spare_part_ids):
+        if current_stock(spare_part_id) < 0:
+            raise SparePartMovementError(message)
+
+
+def edit_movement(movement, changes):
+    """
+    Edit a Stock In / Stock Out IN PLACE (same id, no compensating row).
+    The old effect is reversed and the new one applied inside the caller's
+    single transaction; any failure raises and the caller rolls back, so the
+    original row and every balance stay untouched.
+
+    `changes` may contain: spare_part_id, quantity, date, remarks, and the
+    type-specific fields (supplier_id/reference_doc for Stock In;
+    requested_by/approved_by/department_id/machine_id for Stock Out).
+    """
+    if movement.status != STATUS_ACTIVE:
+        raise SparePartMovementError("A voided movement cannot be edited")
+    if movement.movement_type not in EDITABLE_TYPES:
+        raise SparePartMovementError("Only Stock In and Stock Out records can be edited here")
+
+    old_part_id = movement.spare_part_id
+    old_quantity = movement.quantity
+    new_part = db.session.get(SparePart, changes.get("spare_part_id", old_part_id))
+    if new_part is None:
+        raise SparePartMovementError("unknown spare_part_id")
+    if new_part.id != old_part_id and not new_part.active:
+        raise SparePartMovementError("Cannot record a movement against an inactive spare part")
+
+    new_quantity = changes.get("quantity", old_quantity)
+    unit = new_part.unit if new_part.id != old_part_id else (movement.unit_snapshot or new_part.unit)
+    validate_quantity_for_unit(new_quantity, unit)
+
+    if "date" in changes:
+        try:
+            date.fromisoformat(str(changes["date"]))
+        except (TypeError, ValueError):
+            raise SparePartMovementError("date must be YYYY-MM-DD") from None
+        movement.business_date = str(changes["date"])
+    if "remarks" in changes:
+        movement.remarks = changes["remarks"]
+
+    if movement.movement_type == MOVEMENT_STOCK_IN:
+        for field in ("supplier_id", "reference_doc"):
+            if field in changes:
+                setattr(movement, field, changes[field])
+    else:
+        requested_by = changes.get("requested_by", movement.requested_by)
+        if not requested_by:
+            raise SparePartMovementError("requested_by is required for Stock Out")
+        department_id = changes.get("department_id", movement.department_id)
+        if not department_id:
+            raise SparePartMovementError("department_id is required for Stock Out")
+        machine_id = changes.get("machine_id", movement.machine_id)
+        if machine_id is not None:
+            from webapp.models.machine import Machine
+            machine = db.session.get(Machine, machine_id)
+            if machine is None:
+                raise SparePartMovementError("unknown machine_id")
+            if machine.department_id is not None and machine.department_id != department_id:
+                raise SparePartMovementError(
+                    "This machine belongs to a different department than the one selected."
+                )
+        movement.requested_by = requested_by
+        movement.approved_by = changes.get("approved_by", movement.approved_by)
+        movement.department_id = department_id
+        movement.machine_id = machine_id
+
+    try:
+        if new_part.id == old_part_id:
+            increasing = movement.movement_type in INCREASING_TYPES
+            delta = new_quantity - old_quantity if increasing else old_quantity - new_quantity
+            if delta > 0:
+                _increase_cache(old_part_id, delta)
+            elif delta < 0:
+                _decrease_cache(old_part_id, -delta)
+        else:
+            _apply_effect(old_part_id, movement.movement_type, old_quantity, reverse=True)
+            _apply_effect(new_part.id, movement.movement_type, new_quantity)
+    except InsufficientStockError:
+        raise SparePartMovementError(NEGATIVE_EDIT_MESSAGE) from None
+
+    if new_part.id != old_part_id:
+        movement.spare_part_id = new_part.id
+        movement.unit_snapshot = new_part.unit
+    movement.quantity = new_quantity
+    db.session.flush()
+    _assert_ledger_not_negative([old_part_id, new_part.id], NEGATIVE_EDIT_MESSAGE)
+    return movement
+
+
+def delete_movement(movement, user, reason=None):
+    """Delete = soft-void (audit-safe, same mechanism as the existing void):
+    the stock effect is reversed and the row is kept, flagged void, with who/when."""
+    if movement.movement_type not in EDITABLE_TYPES:
+        raise SparePartMovementError("Only Stock In and Stock Out records can be deleted here")
+    try:
+        void_movement(movement, user, (reason or "").strip() or "Deleted from movement history")
+    except SparePartMovementError as e:
+        if "negative" in str(e):
+            raise SparePartMovementError(NEGATIVE_DELETE_MESSAGE) from None
+        raise
+    _assert_ledger_not_negative([movement.spare_part_id], NEGATIVE_DELETE_MESSAGE)
+    return movement
+
+
 # ---------- shared history filter/query (screen + exports use the same rows) ----------
 
 def movement_history_args(args):

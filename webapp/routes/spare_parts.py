@@ -125,6 +125,16 @@ def list_spare_parts():
     return jsonify(rows)
 
 
+@spare_parts_bp.route("/units", methods=["GET"])
+@login_required
+def list_units():
+    """The single persistent unit list every unit dropdown reads from."""
+    from webapp.services import spare_part_unit_service as unit_svc
+    names = unit_svc.list_units()
+    db.session.commit()  # persists any lazily-seeded defaults/legacy units
+    return jsonify(names)
+
+
 @spare_parts_bp.route("/<int:spare_part_id>", methods=["GET"])
 @login_required
 def get_spare_part(spare_part_id):
@@ -170,6 +180,7 @@ def create_spare_part():
             location=d.get("location"), notes=d.get("notes"),
             machine_ids=d.get("machine_ids"),
             critical=d.get("critical", False), critical_note=d.get("critical_note"),
+            user=current_user(),
         )
     except svc.SparePartError as e:
         db.session.rollback()
@@ -204,7 +215,7 @@ def update_spare_part(spare_part_id):
                 d[field] = _parse_ugx(d.get(field), field)
         if "preferred_cost_source" in d:
             d["preferred_cost_source"] = d.get("preferred_cost_source") or None
-        svc.update_spare_part(spare_part, d, machine_ids=d.get("machine_ids"))
+        svc.update_spare_part(spare_part, d, machine_ids=d.get("machine_ids"), user=current_user())
     except svc.SparePartError as e:
         db.session.rollback()
         return jsonify({"error": str(e)}), 400

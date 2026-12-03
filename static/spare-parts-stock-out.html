@@ -42,6 +42,7 @@
   .btn-primary{ width:100%; padding:14px; border-radius:10px; border:none; background:var(--teal); color:white; font-size:15px; font-weight:700; cursor:pointer; }
   .msg{ font-size:13px; margin-top:10px; min-height:18px; }
   .msg.ok{ color:var(--teal); } .msg.err{ color:var(--red); }
+  .cancel-edit{ display:block; text-align:center; margin-top:12px; font-size:13px; color:var(--ink-soft); }
   .hidden{ display:none !important; }
 </style>
 </head>
@@ -49,7 +50,7 @@
 
 <div class="shell" id="appShell">
   <div id="appIdentityBar"></div>
-  <header><h1>Stock Out</h1></header>
+  <header><h1 id="pageTitle">Stock Out</h1></header>
   <main>
     <div class="card">
       <div class="field"><label>Date</label><input type="date" id="dateInput"></div>
@@ -78,6 +79,7 @@
       </div>
       <div class="field"><label>Remarks (optional)</label><textarea id="remarksInput" rows="2"></textarea></div>
       <button class="btn-primary" id="submitBtn">Record Stock Out</button>
+      <a class="cancel-edit hidden" id="cancelEdit" href="/spare-parts-history.html">Cancel — back to history</a>
       <div class="msg" id="msg"></div>
     </div>
   </main>
@@ -93,6 +95,7 @@ function escapeHtml(s){
   return String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+const editId = new URLSearchParams(location.search).get('edit');
 let spareParts = [];
 let departments = [];
 let allMachines = [];
@@ -169,6 +172,20 @@ document.getElementById('submitBtn').addEventListener('click', async (event)=>{
     approved_by: document.getElementById('approvedByInput').value || null,
     remarks: document.getElementById('remarksInput').value || null,
   };
+  if(editId){
+    const res = await fetch('/api/spare-parts/movements/' + encodeURIComponent(editId), {
+      method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if(res.ok){
+      sessionStorage.setItem('spFlash', 'Stock Out updated successfully.');
+      window.location.href = '/spare-parts-history.html#movement-' + encodeURIComponent(editId);
+    } else {
+      msg.textContent = data.error || 'Failed to update Stock Out.'; msg.className = 'msg err';
+      SparePartsUI.notify(msg.textContent, 'error');
+    }
+    return;
+  }
   const res = await fetch('/api/spare-parts/movements/stock-out', {
     method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body),
   });
@@ -190,6 +207,8 @@ document.getElementById('submitBtn').addEventListener('click', async (event)=>{
 });
 
 (async function init(){
+  // Deferred scripts (FilterAutocomplete, SparePartSearch) only finish before DOMContentLoaded.
+  if(document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r));
   const s = await (await fetch('/api/session')).json();
   if(!s || !s.authed || s.active_section !== 'spare_parts'){ window.location.href = '/'; return; }
   businessToday = s.business_today || null;
@@ -210,7 +229,33 @@ document.getElementById('submitBtn').addEventListener('click', async (event)=>{
     inputId:'approvedByInput', resultsId:'approvedByResults', onChange: ()=>{},
     source: peopleSource,
   });
+  if(editId) await loadForEdit();
 })();
+
+async function loadForEdit(){
+  const msg = document.getElementById('msg');
+  const res = await fetch('/api/spare-parts/movements/' + encodeURIComponent(editId));
+  const m = res.ok ? await res.json() : null;
+  if(!m || m.movement_type !== 'STOCK_OUT' || m.status !== 'active'){
+    msg.textContent = 'This Stock Out record cannot be edited.'; msg.className = 'msg err';
+    document.getElementById('submitBtn').disabled = true;
+    return;
+  }
+  document.getElementById('pageTitle').textContent = 'Edit Stock Out (' + m.reference + ')';
+  document.getElementById('submitBtn').textContent = 'Save Changes';
+  document.getElementById('cancelEdit').classList.remove('hidden');
+  document.getElementById('dateInput').value = m.business_date;
+  document.getElementById('qtyInput').value = SparePartsUI.formatQuantity(m.quantity);
+  const p = spareParts.find(p => p.id === m.spare_part_id);
+  spareAutocomplete.set(m.spare_part_id, p ? SparePartSearch.label(p) : m.spare_part_display_name);
+  document.getElementById('departmentSelect').value = m.department_id || '';
+  renderMachineOptions();
+  document.getElementById('machineSelect').value = m.machine_id || '';
+  requestedByAutocomplete.set(m.requested_by, m.requested_by || '');
+  approvedByAutocomplete.set(m.approved_by, m.approved_by || '');
+  document.getElementById('remarksInput').value = m.remarks || '';
+  renderSpareContext();
+}
 </script>
 </body>
 </html>
