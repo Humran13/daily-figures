@@ -17,3 +17,4 @@ Pillow==12.3.0
 # that's an environment-setup gap, not a packaging gap; a fresh install
 # (dev or Docker) always gets it.
 pywebpush==2.0.1
+python-docx==1.1.2
