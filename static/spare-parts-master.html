@@ -124,7 +124,11 @@
         <label>Category (optional)</label>
         <select id="spCategory"><option value="">Uncategorized</option></select>
         <label>Unit</label>
-        <select id="spUnit"><option>pcs</option><option>rolls</option><option>metres</option><option>sets</option><option>litres</option><option>other</option></select>
+        <select id="spUnit"></select>
+        <div id="spUnitCustomWrap" class="hidden">
+          <label for="spUnitCustom">New Unit Name</label>
+          <input id="spUnitCustom" maxlength="20" autocomplete="off" placeholder="e.g. Boxes">
+        </div>
         <label>Minimum Stock (optional)</label><input type="number" step="any" inputmode="decimal" id="spMinStock">
         <div class="row2 super-only">
           <div><label>China Buying Price (UGX)</label><input type="number" step="1" min="0" inputmode="numeric" id="spChinaBuyingPrice"></div>
@@ -339,7 +343,36 @@
 <script src="/spare-parts-search.js" defer></script>
 <script src="/name-memory.js" defer></script>
 <script>
-const UNITS = ['pcs','rolls','metres','sets','litres','other'];
+// Units come from ONE server-side list (/api/spare-parts/units). "Other" is only
+// a selector choice that reveals a New Unit Name field — it is never stored.
+const OTHER_UNIT = '__other__';
+let unitNames = [];
+async function loadUnits(){
+  const res = await fetch('/api/spare-parts/units');
+  if(res.ok) unitNames = await res.json();
+}
+function unitOptionsHtml(selected){
+  const names = unitNames.slice();
+  // A legacy part may still carry a value not in the list (e.g. "other"): keep it selectable.
+  if(selected && !names.some(n => n.toLowerCase() === String(selected).toLowerCase())) names.push(selected);
+  const chosen = names.find(n => selected && n.toLowerCase() === String(selected).toLowerCase());
+  return names.map(n => `<option value="${escapeHtml(n)}" ${n===chosen?'selected':''}>${escapeHtml(n)}</option>`).join('') +
+    `<option value="${OTHER_UNIT}">Other…</option>`;
+}
+function bindUnitSelect(select, wrap, input){
+  const sync = () => {
+    const isOther = select.value === OTHER_UNIT;
+    wrap.classList.toggle('hidden', !isOther);
+    if(isOther) input.focus(); else input.value = '';
+  };
+  select.addEventListener('change', sync);
+  sync();
+}
+// Resolves the unit to send: the chosen list value, or the typed custom name.
+function chosenUnit(select, input){
+  if(select.value !== OTHER_UNIT) return select.value;
+  return input.value.trim();
+}
 let isSuper = false;
 const records = {spare: [], category: [], machine: [], department: [], supplier: []};
 let categories = [];
@@ -465,10 +498,11 @@ function syncCostSourceAvailability(chinaInput, localInput, sourceSelect){
 function editFields(kind, r){
   const text = (key, label, value) => `<label>${label}</label><input data-key="${key}" value="${escapeHtml(value ?? '')}">`;
   if(kind === 'spare'){
-    const unitOpts = UNITS.map(u => `<option ${u===r.unit?'selected':''}>${u}</option>`).join('');
+    const unitOpts = unitOptionsHtml(r.unit);
     return text('name','Name', r.name) + text('specifications','Specifications', r.specifications) +
       `<label>Category</label><select data-key="category_id">${categoryOptions(r.category_id)}</select>` +
-      `<label>Unit</label><select data-key="unit">${unitOpts}</select>` +
+      `<label>Unit</label><select data-key="unit" id="editUnitSelect">${unitOpts}</select>` +
+      `<div id="editUnitCustomWrap" class="hidden"><label for="editUnitCustom">New Unit Name</label><input id="editUnitCustom" maxlength="20" autocomplete="off" placeholder="e.g. Boxes"></div>` +
       `<label>Minimum Stock</label><input data-key="minimum_stock" type="number" step="any" inputmode="decimal" value="${escapeHtml(r.minimum_stock ?? '')}">` +
       (isSuper ? `<div class="row2"><div><label>China Buying Price (UGX)</label><input data-key="china_buying_price" type="number" step="1" min="0" inputmode="numeric" value="${escapeHtml(r.china_buying_price ?? '')}"></div>` +
                  `<div><label>Local Buying Price (UGX)</label><input data-key="local_buying_price" type="number" step="1" min="0" inputmode="numeric" value="${escapeHtml(r.local_buying_price ?? '')}"></div></div>` +
@@ -500,6 +534,10 @@ function openEditModal(kind, id){
     local.addEventListener('input', sync);
     sync();
   }
+  if(kind === 'spare'){
+    bindUnitSelect(document.getElementById('editUnitSelect'), document.getElementById('editUnitCustomWrap'),
+                   document.getElementById('editUnitCustom'));
+  }
   document.getElementById('editModalMsg').textContent = '';
   document.getElementById('editModal').classList.remove('hidden');
 }
@@ -515,6 +553,8 @@ function collectEditPayload(){
     else value = value.trim() === '' ? null : value.trim();
     payload[key] = value;
   });
+  const unitSelect = document.getElementById('editUnitSelect');
+  if(unitSelect) payload.unit = chosenUnit(unitSelect, document.getElementById('editUnitCustom')) || null;
   return payload;
 }
 
@@ -673,13 +713,14 @@ function newSparePayload(){
     name: document.getElementById('spName').value,
     specifications: document.getElementById('spSpecifications').value || null,
     category_id: document.getElementById('spCategory').value ? Number(document.getElementById('spCategory').value) : null,
-    unit: document.getElementById('spUnit').value,
+    unit: chosenUnit(document.getElementById('spUnit'), document.getElementById('spUnitCustom')),
     minimum_stock: document.getElementById('spMinStock').value || null,
   };
 }
 
 async function createSpare(confirmDuplicate){
   const body = newSparePayload();
+  if(!body.unit){ setMsg('spareMsg', 'Enter a unit name.', false); return; }
   if(isSuper){
     body.china_buying_price = document.getElementById('spChinaBuyingPrice').value || null;
     body.local_buying_price = document.getElementById('spLocalBuyingPrice').value || null;
@@ -697,6 +738,7 @@ async function createSpare(confirmDuplicate){
     ['spName','spSpecifications','spMinStock','spChinaBuyingPrice','spLocalBuyingPrice','spSellingPrice','spPreferredCostSource'].forEach(id => document.getElementById(id).value='');
     if(spareNameAutocomplete) spareNameAutocomplete.clear();
     syncNewSpareSource();
+    await renderNewSpareUnit(data.unit);
     refreshAll();
   } else if(status === 409 && data.error === 'possible_duplicate'){
     warning.innerHTML = `A similar spare part already exists: <strong>${escapeHtml(SparePartSearch.label(data.existing))}</strong>.`+
@@ -978,18 +1020,33 @@ createFabBtn.addEventListener('click', () => SparePartsUI.withBusy(createFabBtn,
   }
 }, 'Saving…'));
 
+async function renderNewSpareUnit(selected){
+  await loadUnits();
+  const select = document.getElementById('spUnit');
+  select.innerHTML = unitOptionsHtml(selected || select.value);
+  document.getElementById('spUnitCustom').value = '';
+  document.getElementById('spUnitCustomWrap').classList.add('hidden');
+}
+
 async function refreshAll(){
+  await loadUnits();
+  const newUnitSelect = document.getElementById('spUnit');
+  if(newUnitSelect.value !== OTHER_UNIT) newUnitSelect.innerHTML = unitOptionsHtml(newUnitSelect.value || 'pcs');
   await loadDepartments();
   await Promise.all([loadCategories(), loadSpareParts(), loadMachines(), loadSuppliers()]);
 }
 
 (async function init(){
+  // Deferred scripts (FilterAutocomplete, SparePartSearch) only finish before DOMContentLoaded.
+  if(document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r));
   const s = await (await fetch('/api/session')).json();
   if(!s || !s.authed || s.active_section !== 'spare_parts'){ window.location.href = '/'; return; }
   if(!['manager','super_admin'].includes(s.user.role)){ window.location.href = '/spare-parts.html'; return; }
   isSuper = s.user.role === 'super_admin';
   businessToday = s.business_today || null;
   if(!isSuper) document.querySelectorAll('.super-only').forEach(el => el.classList.add('hidden'));
+  bindUnitSelect(document.getElementById('spUnit'), document.getElementById('spUnitCustomWrap'),
+                 document.getElementById('spUnitCustom'));
   await refreshAll();
   adjSpareAutocomplete = FilterAutocomplete.create({
     inputId:'adjSpareInput', resultsId:'adjSpareResults', onChange: ()=>{},

@@ -41,6 +41,11 @@
   .movement-row{ padding:8px 0; border-bottom:1px solid var(--paper-dim); font-size:13px; }
   .movement-row .meta{ color:var(--ink-soft); font-size:11px; }
   .movement-row.void{ opacity:.5; text-decoration:line-through; }
+  .movement-row{ overflow-wrap:anywhere; }
+  .movement-row.flash{ background:#FFF6DC; }
+  .row-actions{ display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; }
+  .row-actions a, .row-actions button{ min-height:36px; padding:6px 14px; border-radius:8px; border:1.5px solid var(--line); background:white; color:var(--ink); font-size:13px; font-weight:600; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; }
+  .row-actions .danger{ color:var(--red); border-color:var(--red); }
   .field{ position:relative; display:inline-block; min-width:200px; }
   .autocomplete-list{ position:absolute; top:100%; left:0; right:0; background:white; border:1.5px solid var(--line); border-top:none; border-radius:0 0 8px 8px; max-height:220px; overflow-y:auto; z-index:20; }
   .autocomplete-item{ padding:8px 10px; font-size:13px; border-bottom:1px solid var(--paper-dim); cursor:pointer; }
@@ -111,6 +116,29 @@ function filterParams(){
 }
 
 let spareAutocomplete;
+let canModify = false;
+const openDates = new Set();
+
+function rowActions(m){
+  if(!canModify || m.status !== 'active' || (m.movement_type !== 'STOCK_IN' && m.movement_type !== 'STOCK_OUT')) return '';
+  const page = m.movement_type === 'STOCK_IN' ? '/spare-parts-stock-in.html' : '/spare-parts-stock-out.html';
+  return `<div class="row-actions"><a href="${page}?edit=${m.id}" data-edit="${m.id}">Edit</a>` +
+    `<button type="button" class="danger" data-delete="${m.id}" data-type="${m.movement_type}">Delete</button></div>`;
+}
+
+async function deleteMovement(id, type){
+  const label = type === 'STOCK_IN' ? 'Stock In' : 'Stock Out';
+  if(!window.confirm(`Delete this ${label} record?
+This will recalculate the product's stock balance.`)) return;
+  const res = await fetch('/api/spare-parts/movements/' + id, {method:'DELETE'});
+  const data = await res.json().catch(() => ({}));
+  if(res.ok){
+    SparePartsUI.notify(`${label} deleted successfully.`, 'success');
+    await loadHistory();
+  } else {
+    SparePartsUI.notify(data.error || `Failed to delete ${label}.`, 'error');
+  }
+}
 
 function groupByDate(rows){
   const groups = {};
@@ -124,22 +152,31 @@ async function loadHistory(){
   const rows = await res.json();
   const groups = groupByDate(rows);
   document.getElementById('groupedList').innerHTML = groups.length ? groups.map(g => `
-    <div class="date-group collapsed">
+    <div class="date-group ${openDates.has(g.date) ? '' : 'collapsed'}" data-date="${g.date}">
       <div class="date-group-head" data-toggle-group>
         <span>${g.date}</span><span>${g.items.length} movement(s)</span>
       </div>
       <div class="date-group-body">
         ${g.items.map(m => `
-          <div class="movement-row ${m.status === 'void' ? 'void' : ''}">
+          <div class="movement-row ${m.status === 'void' ? 'void' : ''}" id="movement-${m.id}">
             <strong>${escapeHtml(m.spare_part_display_name)}</strong><br>${escapeHtml(m.movement_type)} — ${escapeHtml(SparePartsUI.formatQuantity(m.quantity))} ${escapeHtml(m.unit_snapshot||'')} (${escapeHtml(m.reference)})
             ${m.counted_quantity != null ? `<div class="meta">System: ${escapeHtml(SparePartsUI.formatQuantity(m.system_quantity_before))} · Counted: ${escapeHtml(SparePartsUI.formatQuantity(m.counted_quantity))} · Difference: ${Number(m.stock_count_difference)>0?'+':''}${escapeHtml(SparePartsUI.formatQuantity(m.stock_count_difference))} · Reason: ${escapeHtml(m.reason||'—')}</div>` : ''}
             <div class="meta">Event date: ${escapeHtml(m.business_date)} · Recorded: ${escapeHtml((m.created_at||'').replace('T',' ').slice(0,16))} · ${m.department_name ? 'Dept: '+escapeHtml(m.department_name)+' · ' : ''}${m.machine_name ? 'Machine: '+escapeHtml(m.machine_name)+' · ' : ''}Requested: ${escapeHtml(m.requested_by||'—')} · Approved: ${escapeHtml(m.approved_by||'—')} · ${escapeHtml(m.remarks||'')}</div>
+            ${rowActions(m)}
           </div>`).join('')}
       </div>
     </div>`).join('') : '<div style="color:var(--ink-soft);font-size:13px;">No movements found.</div>';
 
   document.querySelectorAll('[data-toggle-group]').forEach(head => {
-    head.addEventListener('click', () => head.closest('.date-group').classList.toggle('collapsed'));
+    head.addEventListener('click', () => {
+      const group = head.closest('.date-group');
+      group.classList.toggle('collapsed');
+      if(group.classList.contains('collapsed')) openDates.delete(group.dataset.date);
+      else openDates.add(group.dataset.date);
+    });
+  });
+  document.querySelectorAll('[data-delete]').forEach(btn => {
+    btn.addEventListener('click', () => deleteMovement(btn.dataset.delete, btn.dataset.type));
   });
 
   ['exportCsv','exportXlsx','exportPdf'].forEach((id,i)=>{
@@ -151,13 +188,29 @@ async function loadHistory(){
 document.getElementById('applyFiltersBtn').addEventListener('click', loadHistory);
 
 (async function init(){
+  // Deferred scripts (FilterAutocomplete, SparePartSearch) only finish before DOMContentLoaded.
+  if(document.readyState === 'loading') await new Promise(r => document.addEventListener('DOMContentLoaded', r));
   const s = await (await fetch('/api/session')).json();
   if(!s || !s.authed || s.active_section !== 'spare_parts'){ window.location.href = '/'; return; }
   spareAutocomplete = FilterAutocomplete.create({
     inputId:'fSpare', resultsId:'fSpareResults', onChange: ()=>{},
     source: SparePartSearch.source({includeInactive: true}), label: SparePartSearch.label, meta: SparePartSearch.meta,
   });
+  canModify = ['manager','super_admin'].includes(s.user && s.user.role);
+  // Returning from an edit: reopen the edited record's date group, scroll
+  // to the row (not the page top) and show the normal success message.
+  const hashMatch = /^#movement-(\d+)$/.exec(location.hash);
+  if(hashMatch){
+    const probe = await fetch('/api/spare-parts/movements/' + hashMatch[1]);
+    if(probe.ok){ openDates.add((await probe.json()).business_date); }
+  }
   await loadHistory();
+  const flash = sessionStorage.getItem('spFlash');
+  if(flash){ sessionStorage.removeItem('spFlash'); SparePartsUI.notify(flash, 'success'); }
+  if(hashMatch){
+    const row = document.getElementById('movement-' + hashMatch[1]);
+    if(row){ row.classList.add('flash'); row.scrollIntoView({block:'center'}); }
+  }
 })();
 </script>
 </body>

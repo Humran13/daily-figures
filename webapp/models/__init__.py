@@ -24,6 +24,7 @@ from webapp.models.machine import Machine, MachineAlias
 from webapp.models.supplier import Supplier
 from webapp.models.spare_part import SparePart, SparePartMachine, SparePartSupplier
 from webapp.models.spare_part_movement import SparePartMovement
+from webapp.models.spare_part_unit import SparePartUnit
 from webapp.models.spare_part_import_row import SparePartImportRow
 from webapp.models.spare_part_fabrication import SparePartFabrication
 from webapp.models.sales import (

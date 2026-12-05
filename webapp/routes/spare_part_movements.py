@@ -136,6 +136,62 @@ def opening_balance():
     return jsonify(movement.to_dict()), 201
 
 
+@spare_part_movements_bp.route("/<int:movement_id>", methods=["GET"])
+@roles_required(ROLE_MANAGER, ROLE_SUPER_ADMIN)
+def get_one(movement_id):
+    """Single movement (enriched) — used to pre-fill the edit form."""
+    movement = db.session.get(SparePartMovement, movement_id)
+    if movement is None:
+        return jsonify({"error": "not found"}), 404
+    return jsonify(_enrich_with_names([movement])[0])
+
+
+@spare_part_movements_bp.route("/<int:movement_id>", methods=["PATCH"])
+@roles_required(ROLE_MANAGER, ROLE_SUPER_ADMIN)
+def edit(movement_id):
+    """Edit a Stock In / Stock Out in place. Same roles as void/adjustment:
+    historical inventory is only alterable by Manager and Super Admin."""
+    movement = db.session.get(SparePartMovement, movement_id)
+    if movement is None:
+        return jsonify({"error": "not found"}), 404
+    d = request.get_json(force=True) or {}
+    changes = {k: d[k] for k in (
+        "spare_part_id", "date", "remarks", "supplier_id", "reference_doc",
+        "requested_by", "approved_by", "department_id", "machine_id",
+    ) if k in d}
+    before = movement.to_dict()
+    try:
+        if "quantity" in d:
+            changes["quantity"] = _parse_qty(d)
+        svc.edit_movement(movement, changes)
+    except svc.SparePartMovementError as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+    record_audit(current_user(), "edit_movement", "spare_part_movement", entity_id=movement.id,
+                 before=before, after=movement.to_dict())
+    db.session.commit()
+    return jsonify(movement.to_dict())
+
+
+@spare_part_movements_bp.route("/<int:movement_id>", methods=["DELETE"])
+@roles_required(ROLE_MANAGER, ROLE_SUPER_ADMIN)
+def delete(movement_id):
+    movement = db.session.get(SparePartMovement, movement_id)
+    if movement is None:
+        return jsonify({"error": "not found"}), 404
+    d = request.get_json(silent=True) or {}
+    before = movement.to_dict()
+    try:
+        svc.delete_movement(movement, current_user(), d.get("reason"))
+    except svc.SparePartMovementError as e:
+        db.session.rollback()
+        return jsonify({"error": str(e)}), 400
+    record_audit(current_user(), "delete_movement", "spare_part_movement", entity_id=movement.id,
+                 before=before, after=movement.to_dict())
+    db.session.commit()
+    return jsonify(movement.to_dict())
+
+
 @spare_part_movements_bp.route("/<int:movement_id>/void", methods=["POST"])
 @roles_required(ROLE_MANAGER, ROLE_SUPER_ADMIN)
 def void(movement_id):
