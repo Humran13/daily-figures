@@ -110,6 +110,12 @@ def user_has_section_access(user, section):
     )
 
 
+def user_has_section_code(user, section_code):
+    """user_has_section_access() by section code; False for an unknown/inactive section."""
+    section = Section.query.filter_by(code=section_code, active=True).first()
+    return section is not None and user_has_section_access(user, section)
+
+
 def get_section_codes_for_user(user):
     rows = (
         db.session.query(Section.code)

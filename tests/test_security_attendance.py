@@ -5,10 +5,11 @@ import safety, permissions and the PDF/Excel/Word renderers.
 Tests marked "sample" use the real device files only when they are present
 (SECURITY_SAMPLE_DIR, default ~/Downloads) and are skipped otherwise — the
 real employee/attendance data is deliberately NOT committed. Everything
-else runs on synthetic data, including William Chiro's November reference,
-rebuilt from the supplied reference PDF's rows.
+else runs on synthetic data; William Chiro's October and November 2026
+references are the rows of the supplied PDF (tests/security_reference_data.py).
 """
 import io
+import json
 import os
 import struct
 from datetime import date, datetime
@@ -16,11 +17,12 @@ from pathlib import Path
 
 import pytest
 
+from tests import security_reference_data as ref
 from webapp.extensions import db
 from webapp.models.security_attendance import (
     SecurityAttendanceEmployee, SecurityAttendanceImport, SecurityAttendancePunch,
 )
-from webapp.services.security_attendance import parsers, report_service
+from webapp.services.security_attendance import import_service, parsers, report_service
 from webapp.services.security_attendance.render_pdf import render_pdf
 
 BASE = "/api/security/attendance"
@@ -193,29 +195,78 @@ def test_timestamps_are_never_shifted_through_the_database(app):
         assert stored.strftime("%H:%M:%S") == "07:35:24"
 
 
-# William Chiro, NOVEMBER 2026 — rebuilt from the supplied reference PDF's rows.
-NOV_ROWS = [
-    ("03", "16:38:00", 0), ("06", "19:50:27", 1), ("07", "08:56:40", 0), ("07", "20:47:36", 0),
-    ("09", "07:55:24", 0), ("09", "19:12:41", 1), ("10", "07:54:42", 0), ("10", "18:40:17", 1),
-    ("11", "07:35:43", 0), ("11", "19:06:34", 1), ("12", "07:32:47", 0), ("12", "18:55:23", 1),
-    ("13", "07:56:54", 0), ("13", "18:57:44", 1), ("17", "08:31:34", 0), ("17", "17:57:15", 1),
-    ("19", "08:58:20", 0), ("19", "17:46:36", 1), ("20", "08:57:37", 0), ("20", "17:57:48", 1),
-    ("21", "08:24:29", 0), ("23", "19:05:02", 1), ("24", "07:41:29", 0), ("24", "18:09:15", 1),
-    ("25", "07:20:43", 0), ("25", "07:37:58", 0), ("25", "18:15:07", 1), ("26", "07:11:42", 0),
-]
+# ---------- William Chiro reference (supplied PDF, Oct + Nov 2026) ----------
+# Canonical rows live in tests/security_reference_data.py (transcribed from the
+# PDF).  These tests do NOT need any device file, so CI always runs them.
+
+def _rows_to_punches(rows):
+    """Reverse a reference table into raw device punches: check-ins are status 0, check-outs status 1."""
+    out = []
+    for iso, (ins, outs, _arrival, _note) in rows.items():
+        out += [(f"{iso} {t}", 0) for t in ins] + [(f"{iso} {t}", 1) for t in outs]
+    return out
 
 
-def test_william_november_reference_from_the_pdf():
-    # The PDF's export ends at 09:04:35 on 26 Nov (another employee's last punch).
-    rows = [(f"2026-11-{d} {t}", s) for d, t, s in NOV_ROWS] + [("2026-11-01 06:00:00", 0), ("2026-11-26 09:04:35", 0)]
-    days = punches([r for r in rows if not r[0].startswith("2026-11-01 06") and not r[0].endswith("09:04:35")])
-    first, last = datetime(2026, 11, 1, 6, 0, 0), datetime(2026, 11, 26, 9, 4, 35)
-    r = report_service.build_employee_report({"user_id": "20", "name": "William Chiro", "matched": True}, days,
-                                             (date(2026, 11, 1), date(2026, 11, 30), "November 2026"), (first, last), ["f.dat"])
+def _build_william(rows, month_start, month_end, title, first, last):
+    days = punches(_rows_to_punches(rows))
+    return report_service.build_employee_report(
+        {"user_id": "20", "name": "William Chiro", "matched": True}, days,
+        (month_start, month_end, title), (first, last), ["f.dat"])
+
+
+def _assert_rows_match_pdf(report, rows):
+    assert [d["date"] for d in report["days"]] == list(rows)
+    for iso, (ins, outs, arrival, note) in rows.items():
+        d = day_of(report, iso)
+        assert (d["check_in"], d["check_out"], d["arrival"], d["note_text"]) == (ins, outs, arrival, note), iso
+
+
+def _summary(report):
+    s = report["summary"]
+    return {k: s[k] for k in ("days_with_records", "days_without_records", "on_time", "late", "total_punches")}
+
+
+def test_william_october_2026_reference_rows():
+    r = _build_william(ref.OCT_ROWS, date(2026, 10, 1), date(2026, 10, 31), "October 2026",
+                       datetime(2026, 10, 1, 6, 0, 0), datetime(2026, 10, 31, 20, 25, 35))
+    assert r["meta_line"] == "User ID: 20   |   October 2026   |   01 Oct - 31 Oct 2026"
+    # 25 days with records, 6 without, 18 on time, 5 late, 37 punches
+    assert _summary(r) == ref.OCT_SUMMARY == {"days_with_records": 25, "days_without_records": 6,
+                                              "on_time": 18, "late": 5, "total_punches": 37}
+    _assert_rows_match_pdf(r, ref.OCT_ROWS)
+
+
+def test_william_october_called_out_rows():
+    r = _build_william(ref.OCT_ROWS, date(2026, 10, 1), date(2026, 10, 31), "October 2026",
+                       datetime(2026, 10, 1, 6, 0, 0), datetime(2026, 10, 31, 20, 25, 35))
+    expect = {
+        "2026-10-01": (["07:35:24"], ["18:32:11"], "On time", "-"),
+        "2026-10-03": (["08:04:13"], [], "On time", "No check-out"),
+        "2026-10-11": (["08:22:31"], ["18:34:13"], "Late", "-"),
+        "2026-10-14": (["18:08:02"], [], "Late", "PM check-in; No check-out"),
+        "2026-10-19": (["08:15:24"], [], "Late", "No check-out"),
+        "2026-10-26": ([], ["19:06:20"], None, "No check-in"),
+        "2026-10-31": (["09:58:38"], [], "Late", "No check-out"),
+    }
+    for iso, (ins, outs, arrival, note) in expect.items():
+        d = day_of(r, iso)
+        assert (d["check_in"], d["check_out"], d["arrival"], d["note_text"]) == (ins, outs, arrival, note), iso
+    assert day_of(r, "2026-10-06")["check_in"] == ["07:57:34", "19:08:34"]  # stacked punches
+    assert day_of(r, "2026-10-04")["note_text"] == "No record"
+
+
+def test_william_november_2026_reference_rows():
+    # The reference export ends 26 Nov at 09:04:35 (another employee's last punch).
+    r = _build_william(ref.NOV_ROWS, date(2026, 11, 1), date(2026, 11, 30), "November 2026",
+                       datetime(2026, 11, 1, 6, 0, 0), datetime(2026, 11, 26, 9, 4, 35))
     assert r["period"]["range_label"] == "01 Nov - 26 Nov 2026"
     assert r["meta_line"] == "User ID: 20   |   November 2026   |   01 Nov - 26 Nov 2026"
-    s = r["summary"]
-    assert (s["days_with_records"], s["days_without_records"], s["on_time"], s["late"], s["total_punches"]) == (16, 10, 8, 6, 28)
+    # 16 days with records, 10 days without, 8 on time, 6 late, 28 punches
+    assert _summary(r) == ref.NOV_SUMMARY == {"days_with_records": 16, "days_without_records": 10,
+                                              "on_time": 8, "late": 6, "total_punches": 28}
+    _assert_rows_match_pdf(r, ref.NOV_ROWS)
+    # 27-30 Nov are outside the export: not listed, not counted as "No record".
+    assert not any(d["date"] > "2026-11-26" for d in r["days"])
     assert day_of(r, "2026-11-03")["note_text"] == "PM check-in; No check-out"
     assert day_of(r, "2026-11-07")["note_text"] == "No check-out; Multiple punches"
     assert day_of(r, "2026-11-25")["note_text"] == "Multiple punches"
@@ -231,10 +282,14 @@ def _sample(name):
 
 
 def test_sample_files_william_october_reference():
+    """Optional golden check against the real device files (skipped when absent)."""
     users = parsers.parse_user_file(_sample("user.dat"))
     log = parsers.parse_attendance_file(_sample("CKO8212860010_attlog.dat"))
     assert not users.errors and not log.errors
     assert {u.user_id: u.name for u in users.users}["20"] == "William Chiro"
+    # Year check: the device file really is October 2026 — no year is rewritten.
+    assert {p.punched_at.year for p in log.punches} == {2026}
+    assert {p.punched_at.month for p in log.punches} == {10}
     days = {}
     for p in log.punches:
         if p.user_id == "20":
@@ -243,21 +298,47 @@ def test_sample_files_william_october_reference():
     r = report_service.build_employee_report({"user_id": "20", "name": "William Chiro", "matched": True}, days,
                                              (date(2026, 10, 1), date(2026, 10, 31), "October 2026"),
                                              (min(times), max(times)), ["CKO8212860010_attlog.dat"])
-    s = r["summary"]
-    assert (s["days_with_records"], s["days_without_records"], s["on_time"], s["late"], s["total_punches"]) == (25, 6, 18, 5, 37)
-    expect = {
-        "2026-10-01": (["07:35:24"], ["18:32:11"], "On time", "-"),
-        "2026-10-03": (["08:04:13"], [], "On time", "No check-out"),
-        "2026-10-11": (["08:22:31"], ["18:34:13"], "Late", "-"),
-        "2026-10-14": (["18:08:02"], [], "Late", "PM check-in; No check-out"),
-        "2026-10-19": (["08:15:24"], [], "Late", "No check-out"),
-        "2026-10-26": ([], ["19:06:20"], None, "No check-in"),
-        "2026-10-31": (["09:58:38"], [], "Late", "No check-out"),
-    }
-    for iso, (ins, outs, arrival, note) in expect.items():
-        d = day_of(r, iso)
-        assert (d["check_in"], d["check_out"], d["arrival"], d["note_text"]) == (ins, outs, arrival, note), iso
-    assert day_of(r, "2026-10-06")["check_in"] == ["07:57:34", "19:08:34"]
+    assert _summary(r) == ref.OCT_SUMMARY
+    _assert_rows_match_pdf(r, ref.OCT_ROWS)  # every day, straight from the real device log
+
+
+def test_one_calculation_layer_feeds_every_output_format():
+    """The same William October report object -> PDF, Excel, Word and the preview JSON carry identical numbers/rows."""
+    from openpyxl import load_workbook
+    from webapp.services.security_attendance.render_xlsx import render_xlsx
+    r = _build_william(ref.OCT_ROWS, date(2026, 10, 1), date(2026, 10, 31), "October 2026",
+                       datetime(2026, 10, 1, 6, 0, 0), datetime(2026, 10, 31, 20, 25, 35))
+    s = _summary(r)
+    pdf_text = render_pdf([r], compress=False).decode("latin-1")
+    cells = [c.value for row in load_workbook(io.BytesIO(render_xlsx([r]))).active.iter_rows() for c in row if c.value is not None]
+    xlsx_text = " ".join(str(c) for c in cells)  # stacked punches share one cell
+    for value in s.values():
+        assert f"({value})" in pdf_text and value in cells, value
+    for iso, (ins, outs, _arrival, note) in ref.OCT_ROWS.items():
+        for t in ins + outs:
+            assert f"({t})" in pdf_text and t in xlsx_text, (iso, t)
+    try:
+        from docx import Document
+        from webapp.services.security_attendance.render_docx import render_docx
+    except ImportError:
+        return
+    doc = Document(io.BytesIO(render_docx([r])))
+    words = " ".join([p.text for p in doc.paragraphs] + [c.text for t in doc.tables for row in t.rows for c in row.cells])
+    for value in s.values():
+        assert str(value) in words
+    for ins, outs, *_ in ref.OCT_ROWS.values():
+        for t in ins + outs:
+            assert t in words
+
+
+def test_renderers_and_ui_contain_no_attendance_math():
+    """Lateness/PM/partial rules live in report_service only; renderers and the UI just print its fields."""
+    import re
+    root = Path(__file__).resolve().parent.parent
+    for rel in ("webapp/services/security_attendance/render_pdf.py", "webapp/services/security_attendance/render_xlsx.py",
+                "webapp/services/security_attendance/render_docx.py", "static/security.js", "webapp/routes/security_attendance.py"):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert not re.search(r"LATE_CUTOFF|PM_THRESHOLD|08:15|timedelta|[.]hour|[.]minute", text), rel
 
 
 # ---------- fixtures for API tests ----------
@@ -375,6 +456,62 @@ def test_unrecognised_and_template_files(sec):
     assert imported.status_code == 201
     assert "FINGERPRINT" not in imported.get_data(as_text=True)
     assert "FINGERPRINT" not in "".join(str(r.raw_line) for r in SecurityAttendancePunch.query.all())
+
+
+def _every_stored_string():
+    """Every text/blob value in every table of the test database (the whole persistence layer)."""
+    from sqlalchemy import text
+    out = []
+    for (name,) in db.session.execute(text("select name from sqlite_master where type='table'")).fetchall():
+        for row in db.session.execute(text(f'select * from "{name}"')).fetchall():
+            out += [v if isinstance(v, (bytes, str)) else str(v) for v in row if v is not None]
+    return out
+
+
+def test_biotemplate_is_never_read_stored_logged_downloaded_or_reported(sec, caplog, monkeypatch):
+    import logging
+    secret = bytes([0]) + b"FINGERPRINT-TEMPLATE-" + bytes([0xDE, 0xAD, 0xBE, 0xEF]) + b"-SECRET" + bytes([0])
+    secret = secret * 50
+    seen = []
+    real_prepare = import_service._prepare
+    monkeypatch.setattr(import_service, "_prepare", lambda files: (seen.extend(files), real_prepare(files))[1])
+    attlog = make_attlog([(20, "2026-10-01 07:35:24", 0), (20, "2026-10-01 18:32:11", 1)])
+    files = [("biotemplate.dat", secret), ("user.dat", make_user_dat([(20, "William Chiro")])), ("a_attlog.dat", attlog)]
+    with caplog.at_level(logging.DEBUG):
+        assert _post(sec, "/analyse", files).status_code == 200
+        res = _post(sec, "/import", files)
+        assert res.status_code == 201
+    # 1) the route never reads the template: the service is handed no bytes for it
+    template_calls = [(n, d) for n, d in seen if n == "biotemplate.dat"]  # analyse + import
+    assert template_calls and all(d is None for _, d in template_calls)
+    # 2) nothing derived from it is in any table (punches, imports, employees, audit log, ...)
+    needle = b"FINGERPRINT-TEMPLATE"
+    for value in _every_stored_string():
+        raw = value if isinstance(value, bytes) else value.encode("utf-8", "ignore")
+        assert needle not in raw
+    # 3) nothing in the logs
+    assert "FINGERPRINT" not in caplog.text and "deadbeef" not in caplog.text.lower()
+    # 4) the import record only says it was ignored; no hash/size/content of the template is kept
+    batch = SecurityAttendanceImport.query.order_by(SecurityAttendanceImport.id.desc()).first()
+    tmpl = [f for f in json.loads(batch.files_json) if f["name"] == "biotemplate.dat"][0]
+    assert tmpl["kind"] == "biometric_template" and tmpl["sha256"] == "" and tmpl["size"] == 0 and tmpl["records"] == 0
+    # 5) no report format carries it, and there is no route that serves uploaded files back
+    for fmt in ("pdf", "xlsx", "docx"):
+        out = sec.get(f"{BASE}/report.{fmt}?month=2026-10")
+        assert needle not in out.data
+    rules = [r.rule for r in sec.application.url_map.iter_rules() if r.rule.startswith("/api/security")]
+    assert not any("download" in r or "template" in r or "file" in r for r in rules), rules
+
+
+def test_sample_real_biotemplate_file_is_ignored_not_ingested(sec):
+    """Optional: the genuine multi-megabyte device template file (skipped when absent)."""
+    data = _sample("biotemplate.dat")
+    before = sum(len(v) for v in _every_stored_string())
+    res = _post(sec, "/import", [("biotemplate.dat", data), ("a_attlog.dat", make_attlog([(1, "2026-10-01 07:00:00", 0)]))])
+    assert res.status_code == 201
+    grown = sum(len(v) for v in _every_stored_string()) - before
+    assert grown < 20_000, grown  # a few rows of metadata, nowhere near the template's size
+    assert len(data) > 1_000_000
 
 
 def test_oversized_upload_is_rejected(sec):
@@ -504,16 +641,124 @@ def test_super_admin_has_security_access_without_explicit_grant(app, client, mak
     assert client.get(BASE + "/summary").status_code == 200
 
 
-def test_viewer_can_read_but_not_import_or_map(app, client, make_user):
-    mgr = app.test_client()
-    _login(mgr, make_user, "imp_mgr", "manager", ["security"])
-    _import_basic(mgr)
-    _login(client, make_user, "sec_viewer", "viewer", ["security"])
-    assert client.get(BASE + "/overview?month=2026-10").status_code == 200
-    assert client.get(BASE + "/report.pdf?month=2026-10").status_code == 200
-    assert _post(client, "/import", [("a_attlog.dat", make_attlog([(5, "2026-10-01 07:00:00", 0)]))]).status_code == 403
-    assert _post(client, "/analyse", [("a_attlog.dat", b"")]).status_code == 403
+ALL_SECURITY_GETS = ("/summary", "/imports", "/employees", "/overview?month=2026-10", "/report?month=2026-10",
+                     "/report.pdf?month=2026-10", "/report.xlsx?month=2026-10", "/report.docx?month=2026-10", "/months")
+
+
+def _assert_security_denied(client, expect_data_free=True):
+    """Every Security API (reads, exports, writes) and the page refuse this session."""
+    for path in ALL_SECURITY_GETS:
+        res = client.get(BASE + path)
+        assert res.status_code == 403 and res.get_json()["error"] == "forbidden_section", path
+    sample = [("a_attlog.dat", make_attlog([(5, "2026-10-01 07:00:00", 0)]))]
+    assert _post(client, "/analyse", sample).status_code == 403
+    assert _post(client, "/import", sample).status_code == 403
     assert client.post(BASE + "/employees", json={"user_id": "5", "name": "X"}).status_code == 403
+    page = client.get("/security.html")
+    assert page.status_code == 302 and page.headers["Location"].endswith("/")
+    if expect_data_free:
+        assert SecurityAttendancePunch.query.filter_by(device_user_id="5").count() == 0
+        assert SecurityAttendanceEmployee.query.filter_by(device_user_id="5").count() == 0
+
+
+def _assert_security_fully_allowed(client):
+    """analyse -> import -> map -> view -> report -> PDF/Excel/Word, all through the HTTP API."""
+    users = make_user_dat([(20, "William Chiro")])
+    log = make_attlog([(20, "2026-10-01 07:35:24", 0), (20, "2026-10-01 18:32:11", 1), (99, "2026-10-02 08:00:00", 0)])
+    files = [("user.dat", users), ("a_attlog.dat", log)]
+    analysed = _post(client, "/analyse", files)
+    assert analysed.status_code == 200 and analysed.get_json()["can_import"] is True
+    imported = _post(client, "/import", files)
+    assert imported.status_code == 201
+    assert client.post(BASE + "/employees", json={"user_id": "99", "name": "Mapped Person"}).status_code in (200, 201)
+    assert client.get(BASE + "/overview?month=2026-10").status_code == 200
+    assert client.get(BASE + "/report?month=2026-10&user_id=20").status_code == 200
+    assert client.get(BASE + "/report.pdf?month=2026-10&user_id=20").data.startswith(b"%PDF")
+    assert client.get(BASE + "/report.xlsx?month=2026-10").status_code == 200
+    assert client.get(BASE + "/report.docx?month=2026-10").status_code in (200, 501)  # 501 only if python-docx is absent
+    assert client.get("/security.html").status_code == 200
+
+
+@pytest.mark.parametrize("role", ["manager", "accountant", "operator", "salesperson", "viewer"])
+def test_role_name_alone_never_grants_security(app, client, make_user, role):
+    """No Security grant (here: a grant for the home section only) -> denied everywhere, whatever the role."""
+    user = _login(client, make_user, f"plain_{role}", role, ["finished_goods"])
+    assert "security" not in __import__("webapp.services.section_access_service", fromlist=["x"]).get_section_codes_for_user(user)
+    _assert_security_denied(client)  # session is in finished_goods -> section gate
+
+
+@pytest.mark.parametrize("role", ["manager", "accountant", "operator", "viewer"])
+def test_forged_security_session_without_grant_is_still_denied(app, client, make_user, role):
+    """Even a session whose cookie claims active_section=security is refused: the grant is re-checked live."""
+    _login(client, make_user, f"forged_{role}", role, ["finished_goods", "spare_parts"])
+    with client.session_transaction() as sess:
+        sess["active_section"] = "security"
+    _assert_security_denied(client)
+
+
+def test_access_to_another_department_does_not_imply_security(app, client, make_user):
+    """Spare Parts + Sales + Finished Goods grants together still give nothing in Security."""
+    _login(client, make_user, "many_sections", "manager", ["finished_goods", "spare_parts", "sales"])
+    with client.session_transaction() as sess:
+        sess["active_section"] = "security"
+    _assert_security_denied(client)
+    res = client.post("/api/login", json={"username": "many_sections", "password": "password123", "section": "security"})
+    assert res.status_code == 403
+
+
+def test_user_with_no_grant_rows_at_all_has_no_security(app, client, make_user):
+    """The legacy 'no grant rows == finished_goods' fallback must not extend to Security."""
+    from webapp.services import section_access_service as sas
+    make_user("legacy_mgr", "password123", "manager")
+    sas.ensure_seeded()
+    db.session.commit()
+    assert client.post("/api/login", json={"username": "legacy_mgr", "password": "password123",
+                                           "section": "finished_goods"}).status_code == 200
+    with client.session_transaction() as sess:
+        sess["active_section"] = "security"
+    _assert_security_denied(client)
+
+
+@pytest.mark.parametrize("role", ["manager", "accountant", "operator", "viewer"])
+def test_explicitly_authorised_user_gets_security_actions(app, client, make_user, role):
+    _login(client, make_user, f"granted_{role}", role, ["security"])
+    _assert_security_fully_allowed(client)
+
+
+def test_super_admin_has_full_security_access_without_explicit_grant(app, client, make_user):
+    from webapp.services import section_access_service as sas
+    make_user("root_sa2", "password123", "super_admin")
+    sas.ensure_seeded()
+    db.session.commit()
+    assert client.post("/api/login", json={"username": "root_sa2", "password": "password123",
+                                           "section": "security"}).status_code == 200
+    _assert_security_fully_allowed(client)
+
+
+def test_revoking_the_security_grant_takes_effect_on_the_next_request(app, client, make_user):
+    from webapp.services import section_access_service as sas
+    user = _login(client, make_user, "revoked_mgr", "manager", ["security"])
+    _import_basic(client)
+    assert client.get(BASE + "/overview?month=2026-10").status_code == 200
+    sas.set_sections_for_user(user, ["finished_goods"], user)  # the session cookie still says "security"
+    db.session.commit()
+    _assert_security_denied(client, expect_data_free=False)
+    assert client.get(BASE + "/overview?month=2026-10").status_code == 403  # attendance data denied
+
+
+def test_unauthorised_user_sees_no_attendance_data_after_another_user_imported_it(app, client, make_user):
+    importer = app.test_client()
+    _login(importer, make_user, "data_owner", "manager", ["security"])
+    _import_basic(importer)
+    assert SecurityAttendancePunch.query.count() > 0
+    _login(client, make_user, "outsider", "accountant", ["finished_goods"])
+    with client.session_transaction() as sess:
+        sess["active_section"] = "security"
+    for path in ALL_SECURITY_GETS:
+        res = client.get(BASE + path)
+        assert res.status_code == 403
+        body = res.get_data(as_text=True)
+        assert "William" not in body and "07:35:24" not in body
 
 
 def test_security_page_is_section_guarded(app, client, make_user):

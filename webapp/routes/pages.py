@@ -26,6 +26,7 @@ from webapp.models.user import (
     ROLE_ACCOUNTANT, ROLE_MANAGER, ROLE_OPERATOR, ROLE_SALESPERSON, ROLE_SUPER_ADMIN, ROLE_VIEWER, ROLES,
 )
 from webapp.services import feature_flag_service as ffs
+from webapp.services import section_access_service
 
 pages_bp = Blueprint("pages", __name__)
 
@@ -231,6 +232,11 @@ def spare_parts_page():
 
 @pages_bp.route("/security.html")
 def security_page():
+    # Live authorization on top of the session's active section: a revoked
+    # Security grant (or a role name alone) never reaches the page.
+    user = current_user()
+    if user is not None and not section_access_service.user_has_section_code(user, SECTION_SECURITY):
+        return redirect("/")
     return _guard_page("security.html", ROLES, section_code=SECTION_SECURITY)
 
 

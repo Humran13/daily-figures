@@ -29,6 +29,7 @@
     var res = await fetch(API + path, opts);
     var data = null;
     try { data = await res.json(); } catch (e) { data = null; }
+    if (res.status === 403 && data && data.error === 'forbidden_section') { window.location.href = '/'; }  // grant revoked mid-session
     return {ok: res.ok, status: res.status, data: data || {}};
   }
 
@@ -299,7 +300,9 @@
     var res = await fetch('/api/session');
     session = await res.json();
     if (!session || !session.authed || session.active_section !== 'security') { window.location.href = '/'; return; }
-    canWrite = session.user.role !== 'viewer';
+    // Reaching this page already means the account is authorised for Security (server-checked on every
+    // request); that authorisation, not the role name, is what allows import/mapping.
+    canWrite = true;
     renderIdentity();
     $('analyseBtn').addEventListener('click', analyse);
     $('monthSelect').addEventListener('change', function () {

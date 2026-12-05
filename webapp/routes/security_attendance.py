@@ -1,22 +1,37 @@
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func
 
-from webapp.auth import current_user, login_required, roles_required
+from webapp.auth import current_user, login_required
 from webapp.extensions import db
+from webapp.models.section import SECTION_SECURITY
 from webapp.models.security_attendance import (
     SecurityAttendanceEmployee, SecurityAttendanceImport, SecurityAttendancePunch,
 )
-from webapp.models.user import ROLE_ACCOUNTANT, ROLE_MANAGER, ROLE_OPERATOR, ROLE_SALESPERSON, ROLE_SUPER_ADMIN
+from webapp.services import section_access_service
 from webapp.services.audit_service import record_audit
 from webapp.services.security_attendance import import_service, parsers, report_service
 
-# Every route below is already confined to a session logged into the Security
-# section (webapp/__init__.py's blueprint → section gate). Writes are further
-# denied to the read-only Viewer role.
-WRITE_ROLES = (ROLE_SUPER_ADMIN, ROLE_MANAGER, ROLE_ACCOUNTANT, ROLE_OPERATOR, ROLE_SALESPERSON)
+# Access model: the Security section's own authorization is the ONLY gate.
+# Every route needs (1) a session logged into the Security section (the
+# blueprint -> section gate in webapp/__init__.py) AND (2) a live
+# authorization re-check below: Super Admin (global section access) or an
+# explicit Security grant. A role name alone (manager, accountant, operator,
+# sales person, viewer, ...) never confers Security access, and a grant that
+# is revoked mid-session takes effect on the very next request. A user who is
+# authorized for Security may import, map, view, report and export.
 MAX_REQUEST_BYTES = 60 * 1024 * 1024
 
 security_attendance_bp = Blueprint("security_attendance", __name__, url_prefix="/api/security/attendance")
+
+
+@security_attendance_bp.before_request
+def _require_security_authorization():
+    user = current_user()
+    if user is None:
+        return None  # each route's @login_required answers 401
+    if not section_access_service.user_has_section_code(user, SECTION_SECURITY):
+        return jsonify({"error": "forbidden_section"}), 403
+    return None
 
 
 def _uploaded_files():
@@ -38,7 +53,7 @@ def _too_big():
 
 
 @security_attendance_bp.route("/analyse", methods=["POST"])
-@roles_required(*WRITE_ROLES)
+@login_required
 def analyse():
     if _too_big():
         return jsonify({"error": "The upload is too large."}), 413
@@ -46,7 +61,7 @@ def analyse():
 
 
 @security_attendance_bp.route("/import", methods=["POST"])
-@roles_required(*WRITE_ROLES)
+@login_required
 def import_attendance():
     if _too_big():
         return jsonify({"error": "The upload is too large."}), 413
@@ -96,7 +111,7 @@ def employees():
 
 
 @security_attendance_bp.route("/employees", methods=["POST"])
-@roles_required(*WRITE_ROLES)
+@login_required
 def map_employee():
     """Resolve an unmatched ID (or correct a name): creates/renames the employee for a device ID."""
     d = request.get_json(silent=True) or {}

@@ -115,3 +115,28 @@ test('another section cannot reach Security', async ({ page }) => {
   await expect(page).not.toHaveURL(/security\.html/);
   expect(await page.content()).not.toContain('forbidden_section');
 });
+
+test('an operator WITHOUT a Security grant is denied everywhere, even with a forged section', async ({ page }) => {
+  await login(page, 'sec-op-ungranted', 'finished_goods');
+  for (const path of ['summary', 'overview?month=2026-10', 'report.pdf?month=2026-10', 'employees']) {
+    const res = await page.request.get('/api/security/attendance/' + path);
+    expect(res.status(), path).toBe(403);
+    expect((await res.json()).error).toBe('forbidden_section');
+  }
+  const up = await page.request.post('/api/security/attendance/import', { multipart: { files: { name: 'a_attlog.dat', mimeType: 'application/octet-stream', buffer: attlog([[5, '2026-10-01 07:00:00', 0]]) } } });
+  expect(up.status()).toBe(403);
+  // Logging into Security itself is refused.
+  const denied = await page.request.post('/api/login', { data: { username: 'sec-op-ungranted', password: 'BrowserPass123', section: 'security' } });
+  expect(denied.status()).toBe(403);
+  await page.goto('/security.html');
+  await expect(page).not.toHaveURL(/security\.html/);
+  expect(await page.content()).not.toContain('forbidden_section');
+});
+
+test('an operator WITH an explicit Security grant can use the section', async ({ page }) => {
+  await login(page, 'sec-op-granted', 'security');
+  await page.goto('/security.html');
+  await expect(page.locator('.brand')).toHaveText('SECURITY');
+  expect((await page.request.get('/api/security/attendance/summary')).status()).toBe(200);
+  await noOverflow(page);
+});
