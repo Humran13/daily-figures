@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#16324F">
+<title>Security</title>
+<link rel="stylesheet" href="/security.css">
+</head>
+<body>
+<div class="shell">
+  <div id="identityBar" class="identity-bar no-print"></div>
+  <nav class="tabs no-print" id="tabs" aria-label="Security attendance">
+    <a href="#dashboard" data-tab="dashboard">Attendance Dashboard</a>
+    <a href="#import" data-tab="import">Import Attendance</a>
+    <a href="#reports" data-tab="reports">Attendance Reports</a>
+    <a href="#employees" data-tab="employees">Employees</a>
+    <a href="#history" data-tab="history">Import History</a>
+  </nav>
+  <main>
+    <div id="flash" class="flash hidden no-print" role="status"></div>
+
+    <section id="tab-dashboard" class="tab no-print">
+      <h1>Attendance Dashboard</h1>
+      <div class="cards" id="dashCards"></div>
+      <p class="hint" id="dashHint"></p>
+      <div class="actions">
+        <a class="btn" href="#import">Import attendance</a>
+        <a class="btn btn-primary" href="#reports">Open reports</a>
+      </div>
+    </section>
+
+    <section id="tab-import" class="tab no-print">
+      <h1>Import Attendance</h1>
+      <div class="card">
+        <label for="userFile">Employee / User file</label>
+        <input type="file" id="userFile" accept=".dat">
+        <label for="attFiles">Attendance files (one or several)</label>
+        <input type="file" id="attFiles" accept=".dat" multiple>
+        <p class="hint">Choose the device's user file and one or more attendance logs. Nothing is saved until you press Import Attendance.</p>
+        <button class="btn btn-primary" id="analyseBtn" type="button">Analyse Files</button>
+      </div>
+      <div id="importPreview"></div>
+    </section>
+
+    <section id="tab-reports" class="tab">
+      <div class="no-print">
+        <h1>Attendance Reports</h1>
+        <div class="card filters">
+          <div class="field">
+            <label for="monthSelect">Month</label>
+            <select id="monthSelect"></select>
+          </div>
+          <div class="field range hidden" id="rangeFields">
+            <label for="dateFrom">Date from</label><input type="date" id="dateFrom">
+            <label for="dateTo">Date to</label><input type="date" id="dateTo">
+          </div>
+          <div class="field">
+            <label for="empSearch">Search employee (name or User ID)</label>
+            <input type="search" id="empSearch" placeholder="e.g. William or 20" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="empSelect">Employee</label>
+            <select id="empSelect"></select>
+          </div>
+          <div class="actions">
+            <button class="btn btn-primary" id="previewBtn" type="button">Preview</button>
+            <button class="btn" id="everyoneBtn" type="button">Generate Reports for Everyone</button>
+          </div>
+        </div>
+        <div id="overviewWrap">
+          <h2 id="overviewTitle">All employees</h2>
+          <div id="overview"></div>
+        </div>
+        <div class="actions export-bar hidden" id="exportBar">
+          <button class="btn" id="exPdf" type="button">PDF</button>
+          <button class="btn" id="exXlsx" type="button">Export Excel</button>
+          <button class="btn" id="exDocx" type="button">Export Word</button>
+          <button class="btn" id="printBtn" type="button">Print</button>
+        </div>
+      </div>
+      <div id="reportPreview" class="report-preview"></div>
+    </section>
+
+    <section id="tab-employees" class="tab no-print">
+      <h1>Employees / User Mapping</h1>
+      <div class="field"><label for="empListSearch">Search</label><input type="search" id="empListSearch" placeholder="Name or User ID"></div>
+      <div id="unmatchedBox"></div>
+      <div id="empList"></div>
+    </section>
+
+    <section id="tab-history" class="tab no-print">
+      <h1>Import History</h1>
+      <div id="historyList"></div>
+    </section>
+  </main>
+</div>
+<script src="/security.js"></script>
+</body>
+</html>

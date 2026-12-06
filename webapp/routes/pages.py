@@ -21,11 +21,12 @@ reachable regardless of any flag's state.
 from flask import Blueprint, Response, current_app, redirect
 
 from webapp.auth import active_section, current_user
-from webapp.models.section import SECTION_FINISHED_GOODS, SECTION_SALES, SECTION_SPARE_PARTS
+from webapp.models.section import SECTION_FINISHED_GOODS, SECTION_SALES, SECTION_SECURITY, SECTION_SPARE_PARTS
 from webapp.models.user import (
     ROLE_ACCOUNTANT, ROLE_MANAGER, ROLE_OPERATOR, ROLE_SALESPERSON, ROLE_SUPER_ADMIN, ROLE_VIEWER, ROLES,
 )
 from webapp.services import feature_flag_service as ffs
+from webapp.services import section_access_service
 
 pages_bp = Blueprint("pages", __name__)
 
@@ -60,6 +61,7 @@ FIRST_AUTHORIZED_PAGE = {
 SECTION_LANDING = {
     SECTION_SALES: "/sales.html",
     SECTION_SPARE_PARTS: "/spare-parts.html",
+    SECTION_SECURITY: "/security.html",
 }
 
 # Operator's landing page, and the "Home" destination the shared
@@ -226,6 +228,16 @@ def requests_page():
 def spare_parts_page():
     # Dashboard — every role with Spare Parts section access may enter.
     return _guard_page("spare-parts.html", ROLES, section_code=SECTION_SPARE_PARTS)
+
+
+@pages_bp.route("/security.html")
+def security_page():
+    # Live authorization on top of the session's active section: a revoked
+    # Security grant (or a role name alone) never reaches the page.
+    user = current_user()
+    if user is not None and not section_access_service.user_has_section_code(user, SECTION_SECURITY):
+        return redirect("/")
+    return _guard_page("security.html", ROLES, section_code=SECTION_SECURITY)
 
 
 @pages_bp.route("/sales.html")

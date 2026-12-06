@@ -43,6 +43,7 @@
   function sectionLanding(activeSection) {
     if (activeSection === 'sales') return '/sales.html';
     if (activeSection === 'spare_parts') return '/spare-parts.html';
+    if (activeSection === 'security') return '/security.html';
     return null;
   }
 

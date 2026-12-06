@@ -8,8 +8,8 @@ Section access answers WHERE a user may log in; it never touches
 """
 from webapp.extensions import db
 from webapp.models.section import (
-    DEPARTMENT_SALES, DEPARTMENT_STORE, Department, Section, SECTION_FINISHED_GOODS, SECTION_SALES,
-    SECTION_SPARE_PARTS, SECTIONS,
+    DEPARTMENT_SALES, DEPARTMENT_SECURITY, DEPARTMENT_STORE, Department, Section, SECTION_FINISHED_GOODS, SECTION_SALES,
+    SECTION_SECURITY, SECTION_SPARE_PARTS, SECTIONS,
     UserSectionAccess,
 )
 from webapp.services.audit_service import record_audit
@@ -48,6 +48,14 @@ def ensure_seeded():
         db.session.flush()
     if Section.query.filter_by(code=SECTION_SALES).first() is None:
         db.session.add(Section(department_id=sales_dept.id, code=SECTION_SALES, name="Sales", active=True, sort_order=0))
+    security_dept = Department.query.filter_by(code=DEPARTMENT_SECURITY).first()
+    if security_dept is None:
+        security_dept = Department(code=DEPARTMENT_SECURITY, name="Security", active=True, sort_order=2)
+        db.session.add(security_dept)
+        db.session.flush()
+    if Section.query.filter_by(code=SECTION_SECURITY).first() is None:
+        db.session.add(Section(department_id=security_dept.id, code=SECTION_SECURITY, name="Security",
+                               active=True, sort_order=0))
     db.session.flush()
 
 
@@ -100,6 +108,12 @@ def user_has_section_access(user, section):
         .first()
         is not None
     )
+
+
+def user_has_section_code(user, section_code):
+    """user_has_section_access() by section code; False for an unknown/inactive section."""
+    section = Section.query.filter_by(code=section_code, active=True).first()
+    return section is not None and user_has_section_access(user, section)
 
 
 def get_section_codes_for_user(user):

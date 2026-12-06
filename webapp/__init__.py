@@ -81,6 +81,7 @@ def create_app():
     from webapp.routes.spare_part_planning import spare_part_planning_bp
     from webapp.routes.spare_part_fabrications import spare_part_fabrications_bp
     from webapp.routes.sales import sales_bp
+    from webapp.routes.security_attendance import security_attendance_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(admin_products_bp)
@@ -118,6 +119,7 @@ def create_app():
     app.register_blueprint(spare_part_planning_bp)
     app.register_blueprint(spare_part_fabrications_bp)
     app.register_blueprint(sales_bp)
+    app.register_blueprint(security_attendance_bp)
 
     # Store Department / Section Access: these blueprints are each either
     # Finished-Goods or Spare-Parts operational data. A single app-level
@@ -134,7 +136,7 @@ def create_app():
     # PWA manifest) are deliberately left ungated: they are global, not
     # tied to any one section, per the architecture spec.
     from webapp.auth import enforce_section
-    from webapp.models.section import SECTION_FINISHED_GOODS, SECTION_SALES, SECTION_SPARE_PARTS
+    from webapp.models.section import SECTION_FINISHED_GOODS, SECTION_SALES, SECTION_SECURITY, SECTION_SPARE_PARTS
     _SECTION_BY_BLUEPRINT = {}
     for fg_bp in (
         legacy_bp, dispatches_bp, daily_figures_bp, reports_bp, dashboard_bp,
@@ -149,6 +151,7 @@ def create_app():
     ):
         _SECTION_BY_BLUEPRINT[sp_bp.name] = SECTION_SPARE_PARTS
     _SECTION_BY_BLUEPRINT[sales_bp.name] = SECTION_SALES
+    _SECTION_BY_BLUEPRINT[security_attendance_bp.name] = SECTION_SECURITY
 
     @app.before_request
     def _enforce_section_by_blueprint():
