@@ -1,7 +1,7 @@
 import logging
 from decimal import Decimal, InvalidOperation
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 
 from webapp.auth import current_user, login_required, roles_required
@@ -10,6 +10,7 @@ from webapp.models.spare_part import SparePart
 from webapp.models.user import ROLE_MANAGER, ROLE_SUPER_ADMIN
 from webapp.services import spare_part_movement_service as movement_svc
 from webapp.services import spare_part_service as svc
+from webapp.services import spare_part_stock_report_service as stock_report_svc
 from webapp.services.audit_service import record_audit
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,39 @@ def list_spare_parts():
     elif stock_filter == "in_stock":
         rows = [row for row in rows if Decimal(row["current_stock"]) > 0]
     return jsonify(rows)
+
+
+@spare_parts_bp.route("/stock-report", methods=["GET"])
+@login_required
+def stock_report():
+    """Filtered inventory report model (read only). The browser sends only its
+    filter criteria (stock / q / category_id); quantities are always the
+    server's ledger-derived values. Drives Print; /stock-report.pdf shares it."""
+    try:
+        report = stock_report_svc.build_report(
+            request.args.get("stock"), request.args.get("q"), request.args.get("category_id"))
+    except stock_report_svc.StockReportError as e:
+        return jsonify({"error": str(e)}), 400
+    return jsonify(report)
+
+
+@spare_parts_bp.route("/stock-report.pdf", methods=["GET"])
+@login_required
+def stock_report_pdf():
+    from webapp.services.spare_part_stock_report_pdf import render_pdf
+    try:
+        report = stock_report_svc.build_report(
+            request.args.get("stock"), request.args.get("q"), request.args.get("category_id"))
+    except stock_report_svc.StockReportError as e:
+        return jsonify({"error": str(e)}), 400
+    if not report["rows"]:
+        # Never hand back a misleading (e.g. full-inventory) document.
+        return jsonify({"error": stock_report_svc.NO_MATCH_MESSAGE}), 404
+    slug = report["subtitle"].lower().replace(" & ", "-and-").replace(" ", "-")
+    resp = Response(render_pdf(report), mimetype="application/pdf")
+    resp.headers["Content-Disposition"] = f'attachment; filename="spare-parts-{slug}.pdf"'
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
 
 
 @spare_parts_bp.route("/units", methods=["GET"])
