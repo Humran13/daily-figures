@@ -59,6 +59,35 @@
   .inventory-row.healthy .stock{ color:var(--teal); }
   .inventory-row.low .stock, .inventory-row.no_stock .stock{ color:var(--red); }
   .hidden{ display:none !important; }
+  .inventory-actions{ display:flex; gap:8px; margin:0 0 10px; flex-wrap:wrap; }
+  .inventory-actions button{ flex:0 0 auto; font-size:12px; font-weight:600; color:var(--teal); background:white; border:1px solid var(--teal); border-radius:6px; padding:7px 14px; cursor:pointer; font-family:inherit; }
+  .inventory-actions button:disabled{ opacity:.5; cursor:wait; }
+  #stockPrintReport{ display:none; }
+  .pr-title{ font-size:11px; font-weight:700; letter-spacing:.06em; color:#6B7785; margin:0; }
+  .pr-sub{ font-size:26px; font-weight:800; color:#16324F; margin:2px 0 6px; }
+  .pr-meta{ font-size:11px; color:#3C4652; margin:0 0 3px; }
+  .pr-cards{ display:flex; gap:8px; margin:10px 0 12px; }
+  .pr-card{ flex:1; background:#EEF2F6; padding:7px 10px; }
+  .pr-card b{ display:block; font-size:18px; }
+  .pr-card span{ font-size:10px; color:#5A6673; }
+  .pr-table{ width:100%; border-collapse:collapse; font-size:10.5px; }
+  .pr-table th{ background:#16324F; color:#fff; text-align:left; padding:5px 6px; }
+  .pr-table td{ padding:5px 6px; border-bottom:1px solid #DEE2E6; vertical-align:top; overflow-wrap:anywhere; }
+  .pr-table tbody tr:nth-child(even){ background:#F3F6F9; }
+  .pr-table .num{ text-align:right; white-space:nowrap; }
+  .pr-status{ font-weight:700; white-space:nowrap; }
+  .pr-status.low{ color:#8A5A00; background:#FDF0CD; }
+  .pr-status.no_stock{ color:#B3261E; background:#F9E0E0; }
+  .pr-status.healthy{ color:#1B6B2F; background:#DDEFE0; }
+  @page{ size:A4 portrait; margin:12mm; }
+  @media print{
+    body{ background:#fff; min-height:0; }
+    .shell{ display:none !important; }
+    #stockPrintReport{ display:block; color:#111; font-family:var(--sans); }
+    .pr-table thead{ display:table-header-group; }
+    .pr-table tr{ break-inside:avoid; }
+    .pr-card, .pr-table th, .pr-status, .pr-table tbody tr:nth-child(even){ -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  }
   .period-select{ font-size:12px; padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:white; font-family:inherit; }
   .rank-row{ display:flex; justify-content:space-between; align-items:baseline; gap:10px; }
   .rank-row .rank-name{ overflow-wrap:anywhere; }
@@ -88,6 +117,10 @@
         <select id="inventoryCategoryFilter" aria-label="Filter by category"><option value="">All Categories</option></select>
         <button type="button" class="reset-filters" id="resetInventoryFilters">Reset</button>
       </div>
+      <div class="inventory-actions">
+        <button type="button" id="printInventoryBtn">Print</button>
+        <button type="button" id="exportInventoryPdfBtn">Export PDF</button>
+      </div>
       <div id="inventoryList"></div>
     </section>
 
@@ -107,6 +140,8 @@
     <div id="recentMovementsList"></div>
   </main>
 </div>
+
+<div id="stockPrintReport" aria-hidden="true"></div>
 
 <script src="/pwa.js" defer></script>
 <script src="/spare-parts-shell.js" defer></script>
@@ -219,6 +254,70 @@ async function loadFilteredInventory(stock, options){
   }
 }
 
+// Print / PDF both send ONLY the active filter criteria; the server recomputes
+// the authoritative stock and applies the same search/status/category rules as
+// the list above, so the output is exactly the filtered inventory.
+function currentReportQuery(){
+  const params = new URLSearchParams({stock: selectedStockFilter});
+  const category = document.getElementById('inventoryCategoryFilter').value;
+  const q = document.getElementById('inventorySearch').value.trim();
+  if(category) params.set('category_id', category);
+  if(q) params.set('q', q);
+  return params.toString();
+}
+
+async function withReportBusy(button, work){
+  button.disabled = true;
+  try{ await work(); }
+  catch(err){ SparePartsUI.notify(err.message || 'The report could not be generated.', 'error'); }
+  finally{ button.disabled = false; }
+}
+
+function renderPrintReport(report){
+  const s = report.summary;
+  const cards = [['Total filtered items', s.total], ['Low Stock', s.low], ['No Stock', s.no_stock]];
+  if(s.healthy) cards.push(['Healthy Stock', s.healthy]);
+  document.getElementById('stockPrintReport').innerHTML =
+    '<p class="pr-title">' + escapeHtml(report.title) + '</p>' +
+    '<h1 class="pr-sub">' + escapeHtml(report.subtitle) + '</h1>' +
+    '<p class="pr-meta">' + report.filters.map(f => escapeHtml(f[0]) + ': ' + escapeHtml(f[1])).join(' &nbsp;|&nbsp; ') + '</p>' +
+    '<p class="pr-meta">Generated: ' + escapeHtml(report.generated_at) + '</p>' +
+    '<div class="pr-cards">' + cards.map(c => '<div class="pr-card"><b>' + c[1] + '</b><span>' + escapeHtml(c[0]) + '</span></div>').join('') + '</div>' +
+    '<table class="pr-table"><thead><tr><th>Part / Product</th><th>Code</th><th>Category</th><th class="num">Stock</th><th>Unit</th><th class="num">Minimum</th><th>Status</th></tr></thead><tbody>' +
+    report.rows.map(r => '<tr><td>' + escapeHtml(r.name) + '</td><td>' + escapeHtml(r.code) + '</td><td>' + escapeHtml(r.category) +
+      '</td><td class="num">' + escapeHtml(r.current_stock) + '</td><td>' + escapeHtml(r.unit) + '</td><td class="num">' + escapeHtml(r.minimum_stock) +
+      '</td><td><span class="pr-status ' + escapeHtml(r.status) + '">' + escapeHtml(r.status_label) + '</span></td></tr>').join('') +
+    '</tbody></table>';
+}
+
+async function printInventory(){
+  if(!selectedStockFilter) return;
+  const res = await fetch('/api/spare-parts/stock-report?' + currentReportQuery());
+  const report = await res.json().catch(() => ({}));
+  if(!res.ok) throw new Error(report.error || 'The report could not be generated.');
+  if(!report.rows.length) throw new Error(report.message || 'No inventory items match the selected filters.');
+  renderPrintReport(report);
+  window.print();
+}
+
+async function exportInventoryPdf(){
+  if(!selectedStockFilter) return;
+  const res = await fetch('/api/spare-parts/stock-report.pdf?' + currentReportQuery());
+  if(!res.ok){
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || 'The PDF could not be generated.');
+  }
+  const blob = await res.blob();
+  const match = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = match ? match[1] : 'spare-parts-inventory.pdf';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
 function clearInventoryFilter(options){
   const opts = options || {};
   inventoryRequestId++;
@@ -248,6 +347,10 @@ function clearInventoryFilter(options){
     loadFilteredInventory(card.dataset.stockFilter);
   }));
   document.getElementById('clearInventoryFilter').addEventListener('click', () => clearInventoryFilter());
+  const printBtn = document.getElementById('printInventoryBtn');
+  const pdfBtn = document.getElementById('exportInventoryPdfBtn');
+  printBtn.addEventListener('click', () => withReportBusy(printBtn, printInventory));
+  pdfBtn.addEventListener('click', () => withReportBusy(pdfBtn, exportInventoryPdf));
   document.getElementById('inventoryCategoryFilter').addEventListener('change', event => {
     selectedCategoryId = event.target.value;
     if(selectedStockFilter) loadFilteredInventory(selectedStockFilter, {urlMode:'replace'});
