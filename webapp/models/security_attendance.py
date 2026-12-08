@@ -93,3 +93,20 @@ class SecurityAttendancePunch(db.Model):
         db.Index("ix_security_punch_user_time", "device_user_id", "punched_at"),
         db.Index("ix_security_punch_time", "punched_at"),
     )
+
+
+class SecurityAttendanceSettings(db.Model):
+    """
+    The shift/lateness boundaries used to INTERPRET raw punches (single row,
+    id = 1; absent row == built-in defaults, so existing installations behave
+    correctly with no data step). Changing them never touches a punch.
+    """
+    __tablename__ = "security_attendance_settings"
+
+    id = db.Column(db.Integer, primary_key=True)
+    day_start = db.Column(db.Time(), nullable=False)
+    day_late = db.Column(db.Time(), nullable=False)
+    night_start = db.Column(db.Time(), nullable=False)
+    night_late = db.Column(db.Time(), nullable=False)
+    updated_at = db.Column(db.DateTime(), nullable=False, default=_utcnow, onupdate=_utcnow)
+    updated_by = db.Column(db.String(80), nullable=True)

@@ -3,16 +3,39 @@ The ONE authoritative attendance calculation. Everything user-visible — web
 preview, print, PDF, Excel, Word — is rendered from the report model this
 module builds, so the formats can never disagree.
 
-Rules (from the William Chiro reference report):
+Rules:
   * device status 0 = check-in, 1 = check-out; any other status is kept,
     shown in the note and counted as a punch, but never interpreted.
-  * arrival uses the FIRST check-in of the day: <= 08:15:00 is On time,
-    > 08:15:00 (08:15:01 onwards) is Late. A day with no check-in has no
-    arrival classification.
-  * a first check-in at or after 12:00:00 is noted "PM check-in".
+  * punches are paired into WORK PERIODS (one per shift worked). Only a
+    CHECK-IN can start a period; its clock time picks the shift (Attendance
+    Settings: Day 05:00-17:30, Night 17:30-05:00 by default) and the work date
+    (an after-midnight Night check-in belongs to the previous evening).
+    A check-out never starts a shift and never changes one: it closes the
+    latest period it can plausibly belong to (<= MAX_PERIOD_SPAN after its
+    first punch) — so 07:45 IN / 18:00 OUT is one Day record and
+    18:00 IN / 04:55 OUT is one Night record. A check-out with nothing to
+    close is kept as its own "No check-in" record (no shift, no arrival).
+  * a further check-in on the same work date while a period is still open (no
+    check-out yet), or in the same shift/work date after a check-out, is an
+    extra punch of that period ("Multiple punches"); a check-in of a later
+    work date, or of the other shift after a check-out, starts a new period
+    (07:00 IN / 17:20 OUT = Day, then 18:00 IN = Night).
+  * arrival uses the FIRST check-in of the period, judged by the saved
+    Attendance Settings (see settings_service): on time through the cutoff,
+    late after it. A period with no check-in has no arrival.
+  * a Day period whose first check-in is at or after 12:00:00 is noted
+    "PM check-in".
   * "Multiple punches" = more than one check-in or more than one check-out.
-  * a covered date with no punch is "No record" — never "Absent": a punch
-    log cannot prove absence (weekends, leave, shifts are unknown).
+  * a covered work date with no period is "No record" — never "Absent": a
+    punch log cannot prove absence (weekends, leave, shifts are unknown).
+  * report rows are grouped by WORK DATE, so a Night shift that ends after the
+    period boundary (31 Oct 18:00 -> 01 Nov 04:55) stays whole in October and
+    its check-out is not turned into a November record. Punches are loaded
+    with a margin outside the period so pairing is always safe.
+  * "Days with records" = distinct work dates that have at least one period
+    (a Day + Night on the same work date is one day, two arrivals).
+    "On-time"/"Late" = arrivals (one per period). "Total punches" = every real
+    punch belonging to the listed periods; nothing is dropped or invented.
   * only dates the imported data covers are listed. Coverage runs from the
     earliest to the latest punch date imported, clipped to the period, so a
     half-exported month is not padded with fake "no record" days. The last
@@ -25,16 +48,18 @@ from sqlalchemy import func
 
 from webapp.extensions import db
 from webapp.models.security_attendance import SecurityAttendanceEmployee, SecurityAttendancePunch
+from webapp.services.security_attendance import settings_service
 from webapp.services.security_attendance.parsers import STATUS_CHECK_IN, STATUS_CHECK_OUT
+from webapp.services.security_attendance.settings_service import ARRIVAL_LATE, ARRIVAL_ON_TIME
 
-LATE_CUTOFF = time(8, 15, 0)
+# The longest a single work period may run: a check-out/extra punch further
+# than this from the period's first punch is not attached to it.
+MAX_PERIOD_SPAN = timedelta(hours=18)
 PM_THRESHOLD = time(12, 0, 0)
 WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August",
                "September", "October", "November", "December")
 MONTH_ABBR = tuple(m[:3] for m in MONTH_NAMES)
-ARRIVAL_ON_TIME = "On time"
-ARRIVAL_LATE = "Late"
 
 
 class ReportPeriodError(ValueError):
@@ -76,33 +101,76 @@ def resolve_period(month=None, date_from=None, date_to=None):
     raise ReportPeriodError("Choose a month, or both Date From and Date To.")
 
 
-def build_day(day, punches):
-    """punches: this employee's punches on `day` (any order)."""
-    ordered = sorted(punches, key=lambda p: p["at"])
-    ins = [p["at"].time() for p in ordered if p["status"] == STATUS_CHECK_IN]
-    outs = [p["at"].time() for p in ordered if p["status"] == STATUS_CHECK_OUT]
-    other = [p for p in ordered if p["status"] not in (STATUS_CHECK_IN, STATUS_CHECK_OUT)]
+def _stamp(at, work_date):
+    """Check time; a punch on another calendar date than the work date carries its date."""
+    clock = at.strftime("%H:%M:%S")
+    return clock if at.date() == work_date else f"{at.day:02d} {MONTH_ABBR[at.month - 1]} {clock}"
+
+
+def pair_work_periods(punches, rules):
+    """
+    Pair one employee's punches ({"at", "status"}, any order) into work periods.
+    Pure and deterministic; the raw punches are only read.
+    """
+    periods, cur = [], None
+    for p in sorted(punches, key=lambda x: x["at"]):
+        at, status = p["at"], p["status"]
+        if status == STATUS_CHECK_IN:
+            shift, work_date, _ = settings_service.classify_check_in(at, rules)
+            if cur is not None and cur["ins"]:
+                # still open (no check-out): another check-in of the SAME work date is an extra punch
+                # (a 19:08 "IN" after a 07:57 "IN" is a mis-coded leave); a later work date starts a new period.
+                open_period = (not cur["outs"] and cur["work_date"] == work_date
+                               and at - cur["anchor"] <= MAX_PERIOD_SPAN)
+                same_shift = cur["shift"] == shift and cur["work_date"] == work_date
+                if open_period or (cur["outs"] and same_shift):
+                    cur["ins"].append(at)
+                    continue
+            cur = {"shift": shift, "work_date": work_date, "anchor": at, "ins": [at], "outs": [], "other": []}
+            periods.append(cur)
+        else:
+            # a check-out (or unsupported status) never starts a shift: it joins the latest period it can
+            # belong to, otherwise it is kept alone as a "No check-in" record on its own calendar date.
+            if cur is None or at - cur["anchor"] > MAX_PERIOD_SPAN:
+                cur = {"shift": None, "work_date": at.date(), "anchor": at, "ins": [], "outs": [], "other": []}
+                periods.append(cur)
+            if status == STATUS_CHECK_OUT:
+                cur["outs"].append(at)
+            else:
+                cur["other"].append(p)
+    return periods
+
+
+def build_period_row(period, rules):
+    work_date = period["work_date"]
+    ins, outs, other = period["ins"], period["outs"], period["other"]
+    arrival = settings_service.classify_check_in(ins[0], rules)[2] if ins else None
     notes = []
-    arrival = None
-    if ins:
-        arrival = ARRIVAL_ON_TIME if ins[0] <= LATE_CUTOFF else ARRIVAL_LATE
-        if ins[0] >= PM_THRESHOLD:
-            notes.append("PM check-in")
-    if ordered:
-        if not ins:
-            notes.append("No check-in")
-        if not outs:
-            notes.append("No check-out")
-        if len(ins) > 1 or len(outs) > 1:
-            notes.append("Multiple punches")
-        for p in other:
-            notes.append(f"Unsupported status {p['status']} at {_fmt_time(p['at'].time())}")
-    else:
-        notes.append("No record")
+    if ins and period["shift"] == settings_service.SHIFT_DAY and ins[0].time() >= PM_THRESHOLD:
+        notes.append("PM check-in")
+    if not ins:
+        notes.append("No check-in")
+    if not outs:
+        notes.append("No check-out")
+    if len(ins) > 1 or len(outs) > 1:
+        notes.append("Multiple punches")
+    for p in other:
+        notes.append(f"Unsupported status {p['status']} at {_fmt_time(p['at'].time())}")
     return {
-        "date": day.isoformat(), "date_label": _fmt_date(day), "weekday": WEEKDAYS[day.weekday()],
-        "check_in": [_fmt_time(t) for t in ins], "check_out": [_fmt_time(t) for t in outs],
-        "arrival": arrival, "notes": notes, "punch_count": len(ordered), "has_record": bool(ordered),
+        "date": work_date.isoformat(), "date_label": _fmt_date(work_date), "weekday": WEEKDAYS[work_date.weekday()],
+        "shift": period["shift"], "check_in": [_stamp(t, work_date) for t in ins],
+        "check_out": [_stamp(t, work_date) for t in outs],
+        "arrival": arrival, "notes": notes, "punch_count": len(ins) + len(outs) + len(other), "has_record": True,
+    }
+
+
+def build_no_record_row(day, carried_from=None):
+    note = "No record"
+    if carried_from is not None:
+        note = f"No record; night shift of {_fmt_date(carried_from)} ended"
+    return {
+        "date": day.isoformat(), "date_label": _fmt_date(day), "weekday": WEEKDAYS[day.weekday()], "shift": None,
+        "check_in": [], "check_out": [], "arrival": None, "notes": [note], "punch_count": 0, "has_record": False,
     }
 
 
@@ -126,16 +194,20 @@ def _sort_key(user_id):
 
 
 def load_period_data(start, end):
-    """One query for the whole period -> {user_id: {date: [punch dicts]}} plus coverage facts."""
+    """
+    One query -> {user_id: [punch dicts]} plus coverage facts. Loads a margin
+    around the period (a day before, two after) so a Night shift that crosses
+    the period boundary is paired whole; rows are then kept by WORK date.
+    """
     first, last = _coverage()
-    lo = datetime.combine(start, time.min)
-    hi = datetime.combine(end + timedelta(days=1), time.min)
+    lo = datetime.combine(start - timedelta(days=1), time.min)
+    hi = datetime.combine(end + timedelta(days=2), time.min)
     by_user = {}
     rows = (db.session.query(SecurityAttendancePunch.device_user_id, SecurityAttendancePunch.punched_at,
                              SecurityAttendancePunch.status_code)
             .filter(SecurityAttendancePunch.punched_at >= lo, SecurityAttendancePunch.punched_at < hi).all())
     for user_id, at, status in rows:
-        by_user.setdefault(user_id, {}).setdefault(at.date(), []).append({"at": at, "status": status})
+        by_user.setdefault(user_id, []).append({"at": at, "status": status})
     return by_user, first, last
 
 
@@ -161,12 +233,17 @@ def _not_included(a, b):
     return f"{span} {verb} not included."
 
 
-def build_employee_report(employee, days_map, period, coverage, sources):
+def build_employee_report(employee, punches, period, coverage, sources, rules=None):
     """
-    employee: {"user_id", "name", "matched"}; days_map: {date: [punches]};
-    period: (start, end, title); coverage: (first_at, last_at) of ALL imported punches;
-    sources: source filenames for the period.
+    employee: {"user_id", "name", "matched"}; punches: this employee's punches
+    around the period (a list of {"at","status"}; a {date: [punches]} map is
+    also accepted); period: (start, end, title); coverage: (first_at, last_at)
+    of ALL imported punches; sources: source filenames for the period;
+    rules: saved Attendance Settings (defaults when omitted).
     """
+    rules = rules or settings_service.DEFAULT_RULES
+    if isinstance(punches, dict):
+        punches = [p for day_punches in punches.values() for p in day_punches]
     start, end, title = period
     first_at, last_at = coverage
     summary = {"days_with_records": 0, "days_without_records": 0, "on_time": 0, "late": 0, "total_punches": 0}
@@ -174,30 +251,45 @@ def build_employee_report(employee, days_map, period, coverage, sources):
     if first_at is not None:
         cov_start, cov_end = max(start, first_at.date()), min(end, last_at.date())
     if cov_start is not None and cov_start <= cov_end:
+        periods = pair_work_periods(punches, rules)
+        by_work_date = {}
+        for pr in periods:
+            by_work_date.setdefault(pr["work_date"], []).append(pr)
         day = cov_start
         while day <= cov_end:
-            row = build_day(day, days_map.get(day, []))
-            if day == cov_end and cov_end < end:
-                row["notes"].append("Partial day")
-            row["note_text"] = "; ".join(row["notes"]) if row["notes"] else "-"
-            days.append(row)
-            if row["has_record"]:
+            todays = sorted(by_work_date.get(day, []), key=lambda x: x["anchor"])
+            if todays:
+                rows = [build_period_row(pr, rules) for pr in todays]
+            else:
+                # punches ON this calendar date that close the previous evening's Night shift
+                carried = any(pr["work_date"] == day - timedelta(days=1) and any(t.date() == day for t in pr["outs"])
+                              for pr in by_work_date.get(day - timedelta(days=1), []))
+                rows = [build_no_record_row(day, day - timedelta(days=1) if carried else None)]
+            for row in rows:
+                if day == cov_end and cov_end < end:
+                    row["notes"].append("Partial day")
+                row["note_text"] = "; ".join(row["notes"]) if row["notes"] else "-"
+                days.append(row)
+                if row["arrival"] == ARRIVAL_ON_TIME:
+                    summary["on_time"] += 1
+                elif row["arrival"] == ARRIVAL_LATE:
+                    summary["late"] += 1
+                summary["total_punches"] += row["punch_count"]
+            if todays:
                 summary["days_with_records"] += 1
             else:
                 summary["days_without_records"] += 1
-            if row["arrival"] == ARRIVAL_ON_TIME:
-                summary["on_time"] += 1
-            elif row["arrival"] == ARRIVAL_LATE:
-                summary["late"] += 1
-            summary["total_punches"] += row["punch_count"]
             day += timedelta(days=1)
     else:
         cov_start = cov_end = None
     shown = range_label(cov_start, cov_end) if cov_start else "No imported data in this period"
+    rules_info = rules.to_dict()
     footnote = (
         f"Source: {', '.join(sources) if sources else 'no imported attendance file covers this period'}. "
         f"Device status 0 is treated as check-in and 1 as check-out (inferred, not independently confirmed). "
-        f"All punches are preserved. First check-in after {_fmt_time(LATE_CUTOFF)} is late. "
+        f"All punches are preserved. Attendance rules - {rules_info['day_text']}; {rules_info['night_text']}. "
+        f"The check-in decides the shift (a check-out never starts one) and the first check-in of a shift decides "
+        f"arrival; after-midnight Night check-ins belong to the previous evening's work date. "
         f"Days without records include weekends and are not confirmed absences."
     )
     extra = _period_notes(title, start, end, cov_start, cov_end, last_at) if cov_start else []
@@ -210,7 +302,7 @@ def build_employee_report(employee, days_map, period, coverage, sources):
                    "covered_end": cov_end.isoformat() if cov_end else None, "range_label": shown},
         "meta_line": f"User ID: {employee['user_id']}   |   {title}   |   {shown}",
         "summary": summary, "days": days, "footnote": footnote, "sources": sources,
-        "late_cutoff": _fmt_time(LATE_CUTOFF),
+        "rules": rules_info,
     }
 
 
@@ -230,14 +322,16 @@ def build_reports(month=None, date_from=None, date_to=None, user_id=None, search
     """Reports for one employee (user_id) or everyone, from the same stored punches."""
     period = resolve_period(month, date_from, date_to)
     by_user, first_at, last_at = load_period_data(period[0], period[1])
-    people = list_employees(by_user.keys())
+    in_period = [uid for uid, rows in by_user.items() if any(period[0] <= r["at"].date() <= period[1] for r in rows)]
+    people = list_employees(in_period)
     if user_id is not None:
         people = [p for p in people if p["user_id"] == str(user_id)]
     if search:
         needle = search.strip().casefold()
         people = [p for p in people if needle in p["name"].casefold() or needle in p["user_id"].casefold()]
     sources = _source_files(period[0], period[1])
-    return [build_employee_report(p, by_user.get(p["user_id"], {}), period, (first_at, last_at), sources)
+    rules = settings_service.get_rules()
+    return [build_employee_report(p, by_user.get(p["user_id"], []), period, (first_at, last_at), sources, rules)
             for p in people]
 
 

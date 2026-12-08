@@ -47,6 +47,8 @@ def render_docx(reports):
         _run(doc.add_paragraph(), "BIOMETRIC ATTENDANCE REPORT", size=8, bold=True, color="5A6673")
         _run(doc.add_paragraph(), report["employee"]["name"], size=22, bold=True, color=NAVY)
         _run(doc.add_paragraph(), report["meta_line"], size=9, color="6B7785")
+        _run(doc.add_paragraph(), f"Attendance rules   {report['rules']['day_text']}   |   {report['rules']['night_text']}",
+             size=8, color="5A6673")
         s = report["summary"]
         cards = doc.add_table(rows=2, cols=5)
         for i, (value, label, colour) in enumerate((
@@ -60,21 +62,21 @@ def render_docx(reports):
             _run(top.paragraphs[0], str(value), size=16, bold=True, color=colour)
             _run(bottom.paragraphs[0], label, size=7, color="5A6673")
         doc.add_paragraph()
-        table = doc.add_table(rows=1, cols=6)
+        table = doc.add_table(rows=1, cols=7)
         table.style = "Table Grid"
-        for i, head in enumerate(("Date", "Day", "Check in", "Check out", "Arrival", "Record note")):
+        for i, head in enumerate(("Date", "Day", "Shift", "Check in", "Check out", "Arrival", "Record note")):
             cell = table.rows[0].cells[i]
             _shade(cell, NAVY)
             _run(cell.paragraphs[0], head, size=8, bold=True, color="FFFFFF")
         for day in report["days"]:
             cells = table.add_row().cells
-            values = (day["date_label"], day["weekday"], "\n".join(day["check_in"]) or "-",
+            values = (day["date_label"], day["weekday"], day["shift"] or "-", "\n".join(day["check_in"]) or "-",
                       "\n".join(day["check_out"]) or "-", day["arrival"] or "-", day["note_text"])
             for i, value in enumerate(values):
-                _run(cells[i].paragraphs[0], value, size=8, bold=(i == 4 and bool(day["arrival"])),
-                     color=("1B6B2F" if day["arrival"] == "On time" else "B3261E") if i == 4 and day["arrival"] else None)
+                _run(cells[i].paragraphs[0], value, size=8, bold=(i == 5 and bool(day["arrival"])),
+                     color=("1B6B2F" if day["arrival"] == "On time" else "B3261E") if i == 5 and day["arrival"] else None)
             if day["arrival"]:
-                _shade(cells[4], "DDEFE0" if day["arrival"] == "On time" else "F9E0E0")
+                _shade(cells[5], "DDEFE0" if day["arrival"] == "On time" else "F9E0E0")
         _run(doc.add_paragraph(), "Reading the records", size=9, bold=True, color=NAVY)
         _run(doc.add_paragraph(), report["footnote"], size=7, color="5A6673")
     buf = io.BytesIO()

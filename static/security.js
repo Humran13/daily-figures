@@ -56,6 +56,7 @@
     if (tab === 'reports') initReports();
     if (tab === 'employees') loadEmployees();
     if (tab === 'history') loadHistory();
+    if (tab === 'settings') loadSettings();
     if (tab === 'import') $('analyseBtn').disabled = !canWrite;
   }
 
@@ -129,6 +130,7 @@
 
   /* ---------- reports ---------- */
   async function initReports() {
+    refreshRulesLine();
     if (!loaded.months) {
       var m = await api('/months');
       var months = Array.isArray(m.data) ? m.data : [];
@@ -240,17 +242,19 @@
     var rows = r.days.map(function (d) {
       var arr = d.arrival ? '<span class="' + (d.arrival === 'On time' ? 'ot' : 'lt') + '">' + esc(d.arrival) + '</span>' : '-';
       return '<tr><td>' + esc(d.date_label) + '</td><td>' + esc(d.weekday) + '</td>' +
+        '<td class="shift ' + (d.shift ? '' : 'dim') + '">' + esc(d.shift || '-') + '</td>' +
         '<td class="' + (d.check_in.length ? '' : 'dim') + '">' + times(d.check_in) + '</td>' +
         '<td class="' + (d.check_out.length ? '' : 'dim') + '">' + times(d.check_out) + '</td>' +
         '<td class="arr ' + (d.arrival ? '' : 'dim') + '">' + arr + '</td><td class="note">' + esc(d.note_text) + '</td></tr>';
     }).join('');
     return '<article class="sr"><div class="kicker">BIOMETRIC ATTENDANCE REPORT</div><div class="name">' + esc(r.employee.name) + '</div>' +
-      '<div class="meta">' + esc(r.meta_line) + '</div><div class="sum">' +
+      '<div class="meta">' + esc(r.meta_line) + '</div>' +
+      '<div class="rules">Attendance rules: ' + esc(r.rules.day_text) + ' | ' + esc(r.rules.night_text) + '</div><div class="sum">' +
       '<div><b>' + s.days_with_records + '</b>Days with records</div><div><b>' + s.days_without_records + '</b>Days without records</div>' +
       '<div><b class="green">' + s.on_time + '</b>On-time check-ins</div><div><b class="red">' + s.late + '</b>Late check-ins</div>' +
       '<div><b>' + s.total_punches + '</b>Total punches</div></div>' +
-      '<div class="sr-scroll"><table><thead><tr><th>Date</th><th>Day</th><th>Check in</th><th>Check out</th><th>Arrival</th><th>Record note</th></tr></thead><tbody>' +
-      (rows || '<tr><td colspan="6" class="dim">No attendance data has been imported for this period.</td></tr>') + '</tbody></table></div>' +
+      '<div class="sr-scroll"><table><thead><tr><th>Work date</th><th>Day</th><th>Shift</th><th>Check in</th><th>Check out</th><th>Arrival</th><th>Record note</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="7" class="dim">No attendance data has been imported for this period.</td></tr>') + '</tbody></table></div>' +
       '<div class="foot-h">Reading the records</div><div class="foot">' + esc(r.footnote) + '</div>' +
       '<div class="pagefoot">Employee attendance | Extracted from supplied biometric logs</div></article>';
   }
@@ -295,6 +299,64 @@
       }).join('') + '</tbody></table>' : '<p class="hint">No imports yet.</p>';
   }
 
+  /* ---------- attendance settings ---------- */
+  var SETTING_INPUTS = {day_start: 'setDayStart', day_late: 'setDayLate', night_start: 'setNightStart', night_late: 'setNightLate'};
+  function hm(v) { return String(v || '').slice(0, 5); }
+  function rulesFromForm() {
+    var out = {};
+    Object.keys(SETTING_INPUTS).forEach(function (k) { out[k] = $(SETTING_INPUTS[k]).value; });
+    return out;
+  }
+  function showRulesSummary() {
+    var v = rulesFromForm();
+    if (!v.day_start || !v.night_start) { $('settingsSummary').innerHTML = ''; return; }
+    $('settingsSummary').innerHTML =
+      '<p><b>Day Shift:</b> ' + esc(v.day_start) + ' until before ' + esc(v.night_start) + ', late after ' + esc(v.day_late) + '</p>' +
+      '<p><b>Night Shift:</b> ' + esc(v.night_start) + ' until before ' + esc(v.day_start) + ' the following morning, late after ' + esc(v.night_late) + '</p>' +
+      '<p class="hint">The shift is decided by the check-in time. A check-in after midnight belongs to the previous evening\'s Night Shift.</p>';
+  }
+  // Mirrors the server rules for fast feedback only; the server is authoritative and re-validates.
+  function settingsProblems(v) {
+    var p = [];
+    ['day_start', 'day_late', 'night_start', 'night_late'].forEach(function (k) { if (!/^\d\d:\d\d(:\d\d)?$/.test(v[k] || '')) p.push('Enter every time as HH:MM.'); });
+    if (p.length) return p.filter(function (m, i) { return p.indexOf(m) === i; });
+    if (!(v.day_start < v.night_start)) p.push('Day shift must begin before the night shift begins.');
+    if (!(v.day_start <= v.day_late && v.day_late < v.night_start)) p.push('Day late-after time must be at or after the day shift begins and before the night shift begins.');
+    if (!(v.night_start <= v.night_late)) p.push('Night late-after time must be at or after the night shift begins and before midnight.');
+    return p;
+  }
+  function showSettingsErrors(list) {
+    var box = $('settingsErrors');
+    box.innerHTML = (list || []).map(function (m) { return '<li>' + esc(m) + '</li>'; }).join('');
+    box.classList.toggle('hidden', !(list && list.length));
+  }
+  function fillSettings(rules) {
+    Object.keys(SETTING_INPUTS).forEach(function (k) { $(SETTING_INPUTS[k]).value = hm(rules[k]); });
+    showRulesSummary();
+  }
+  async function loadSettings() {
+    var r = await api('/settings');
+    if (r.ok) { fillSettings(r.data); showSettingsErrors([]); }
+    else flash(r.data.error || 'Could not load the settings.', 'err');
+  }
+  async function saveSettings() {
+    var v = rulesFromForm();
+    var problems = settingsProblems(v);
+    showSettingsErrors(problems);
+    if (problems.length) return;
+    $('saveSettingsBtn').disabled = true;
+    var r = await api('/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(v)});
+    $('saveSettingsBtn').disabled = false;
+    if (!r.ok) { showSettingsErrors(r.data.errors || [r.data.error || 'Could not save.']); return; }
+    fillSettings(r.data);
+    flash('Attendance settings saved. Reports now use the new times.', 'ok');
+    refreshRulesLine();
+  }
+  async function refreshRulesLine() {
+    var r = await api('/settings');
+    if (r.ok) $('rulesLine').textContent = 'Attendance rules: ' + r.data.day_text + ' | ' + r.data.night_text;
+  }
+
   /* ---------- wiring ---------- */
   async function init() {
     var res = await fetch('/api/session');
@@ -305,6 +367,8 @@
     canWrite = true;
     renderIdentity();
     $('analyseBtn').addEventListener('click', analyse);
+    $('saveSettingsBtn').addEventListener('click', saveSettings);
+    Object.keys(SETTING_INPUTS).forEach(function (k) { $(SETTING_INPUTS[k]).addEventListener('input', showRulesSummary); });
     $('monthSelect').addEventListener('change', function () {
       $('rangeFields').classList.toggle('hidden', $('monthSelect').value !== '__range');
       if ($('monthSelect').value !== '__range') loadOverview();
