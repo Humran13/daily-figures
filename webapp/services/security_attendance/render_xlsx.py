@@ -32,6 +32,8 @@ def _employee_sheet(ws, report):
     ws["A3"] = f"User ID: {report['employee']['user_id']}"
     ws["B3"] = report["period"]["title"]
     ws["C3"] = report["period"]["range_label"]
+    ws["A4"] = f"Attendance rules: {report['rules']['day_text']}   |   {report['rules']['night_text']}"
+    ws["A4"].font = Font(size=9, color="5A6673")
     s = report["summary"]
     labels = (("Days with records", s["days_with_records"]), ("Days without records", s["days_without_records"]),
               ("On-time check-ins", s["on_time"]), ("Late check-ins", s["late"]), ("Total punches", s["total_punches"]))
@@ -41,28 +43,29 @@ def _employee_sheet(ws, report):
         cell.font = Font(bold=True, size=16, color="16324F")
         for r in (5, 6):
             ws.cell(row=r, column=i).fill = CARD_FILL
-    for i, head in enumerate(("Date", "Day", "Check in", "Check out", "Arrival", "Record note"), start=1):
+    for i, head in enumerate(("Work date", "Day", "Shift", "Check in", "Check out", "Arrival", "Record note"), start=1):
         c = ws.cell(row=8, column=i, value=head)
         c.fill, c.font = HEADER_FILL, WHITE_BOLD
     row = 9
     for d in report["days"]:
         ws.cell(row=row, column=1, value=d["date_label"])
         ws.cell(row=row, column=2, value=d["weekday"])
-        ws.cell(row=row, column=3, value="\n".join(d["check_in"]) or "-")
-        ws.cell(row=row, column=4, value="\n".join(d["check_out"]) or "-")
-        arrival = ws.cell(row=row, column=5, value=d["arrival"] or "-")
+        ws.cell(row=row, column=3, value=d["shift"] or "-")
+        ws.cell(row=row, column=4, value="\n".join(d["check_in"]) or "-")
+        ws.cell(row=row, column=5, value="\n".join(d["check_out"]) or "-")
+        arrival = ws.cell(row=row, column=6, value=d["arrival"] or "-")
         if d["arrival"]:
             arrival.fill = ON_TIME_FILL if d["arrival"] == "On time" else LATE_FILL
             arrival.font = Font(bold=True, color="1B6B2F" if d["arrival"] == "On time" else "B3261E")
-        ws.cell(row=row, column=6, value=d["note_text"])
-        for col in range(1, 7):
+        ws.cell(row=row, column=7, value=d["note_text"])
+        for col in range(1, 8):
             ws.cell(row=row, column=col).alignment = Alignment(vertical="top", wrap_text=True)
         row += 1
     ws.cell(row=row + 1, column=1, value="Reading the records").font = Font(bold=True)
     ws.cell(row=row + 2, column=1, value=report["footnote"]).alignment = Alignment(wrap_text=True, vertical="top")
-    ws.merge_cells(start_row=row + 2, start_column=1, end_row=row + 2, end_column=6)
+    ws.merge_cells(start_row=row + 2, start_column=1, end_row=row + 2, end_column=7)
     ws.row_dimensions[row + 2].height = 60
-    for col, width in zip("ABCDEF", (16, 8, 14, 14, 12, 46)):
+    for col, width in zip("ABCDEFG", (16, 8, 8, 18, 18, 12, 46)):
         ws.column_dimensions[col].width = width
     ws.freeze_panes = "A9"
 

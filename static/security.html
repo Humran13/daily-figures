@@ -16,6 +16,7 @@
     <a href="#reports" data-tab="reports">Attendance Reports</a>
     <a href="#employees" data-tab="employees">Employees</a>
     <a href="#history" data-tab="history">Import History</a>
+    <a href="#settings" data-tab="settings">Attendance Settings</a>
   </nav>
   <main>
     <div id="flash" class="flash hidden no-print" role="status"></div>
@@ -68,6 +69,7 @@
             <button class="btn" id="everyoneBtn" type="button">Generate Reports for Everyone</button>
           </div>
         </div>
+        <p class="hint rules-line" id="rulesLine"></p>
         <div id="overviewWrap">
           <h2 id="overviewTitle">All employees</h2>
           <div id="overview"></div>
@@ -87,6 +89,30 @@
       <div class="field"><label for="empListSearch">Search</label><input type="search" id="empListSearch" placeholder="Name or User ID"></div>
       <div id="unmatchedBox"></div>
       <div id="empList"></div>
+    </section>
+
+    <section id="tab-settings" class="tab no-print">
+      <h1>Attendance Settings</h1>
+      <p class="hint">These times decide how each check-in is read: which shift it belongs to and whether it was late. They never change the imported punches; every report recalculates from the raw punches using the saved values.</p>
+      <div id="settingsErrors" class="msgs err hidden" role="alert"></div>
+      <div class="settings-grid">
+        <div class="card">
+          <h2>Day Shift</h2>
+          <label for="setDayStart">Day shift begins</label>
+          <input type="time" id="setDayStart" step="60">
+          <label for="setDayLate">Late after</label>
+          <input type="time" id="setDayLate" step="60">
+        </div>
+        <div class="card">
+          <h2>Night Shift</h2>
+          <label for="setNightStart">Night shift begins</label>
+          <input type="time" id="setNightStart" step="60">
+          <label for="setNightLate">Late after</label>
+          <input type="time" id="setNightLate" step="60">
+        </div>
+      </div>
+      <div class="card" id="settingsSummary" aria-live="polite"></div>
+      <div class="actions"><button class="btn btn-primary" id="saveSettingsBtn" type="button">Save Attendance Settings</button></div>
     </section>
 
     <section id="tab-history" class="tab no-print">

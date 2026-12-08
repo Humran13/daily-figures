@@ -151,8 +151,12 @@ def test_no_record_day_is_not_absent():
 
 
 def test_pm_check_in_and_multiple_punches_keep_every_time():
-    r = report_for([("2026-10-14 18:08:02", 0)], date(2026, 10, 14), date(2026, 10, 14))
+    r = report_for([("2026-11-03 16:38:00", 0)], date(2026, 11, 3), date(2026, 11, 3))
     assert r["days"][0]["note_text"] == "PM check-in; No check-out" and r["days"][0]["arrival"] == "Late"
+    assert r["days"][0]["shift"] == "Day"
+    r = report_for([("2026-10-14 18:08:02", 0)], date(2026, 10, 14), date(2026, 10, 14))
+    assert r["days"][0]["shift"] == "Night" and r["days"][0]["arrival"] == "On time"  # 17:30-18:30 window
+    assert r["days"][0]["note_text"] == "No check-out"
     r = report_for([("2026-10-06 07:57:34", 0), ("2026-10-06 19:08:34", 0)], date(2026, 10, 6), date(2026, 10, 6))
     d = r["days"][0]
     assert d["check_in"] == ["07:57:34", "19:08:34"] and d["arrival"] == "On time"  # FIRST check-in decides
@@ -232,7 +236,7 @@ def test_william_october_2026_reference_rows():
     assert r["meta_line"] == "User ID: 20   |   October 2026   |   01 Oct - 31 Oct 2026"
     # 25 days with records, 6 without, 18 on time, 5 late, 37 punches
     assert _summary(r) == ref.OCT_SUMMARY == {"days_with_records": 25, "days_without_records": 6,
-                                              "on_time": 18, "late": 5, "total_punches": 37}
+                                              "on_time": 19, "late": 4, "total_punches": 37}
     _assert_rows_match_pdf(r, ref.OCT_ROWS)
 
 
@@ -243,7 +247,7 @@ def test_william_october_called_out_rows():
         "2026-10-01": (["07:35:24"], ["18:32:11"], "On time", "-"),
         "2026-10-03": (["08:04:13"], [], "On time", "No check-out"),
         "2026-10-11": (["08:22:31"], ["18:34:13"], "Late", "-"),
-        "2026-10-14": (["18:08:02"], [], "Late", "PM check-in; No check-out"),
+        "2026-10-14": (["18:08:02"], [], "On time", "No check-out"),
         "2026-10-19": (["08:15:24"], [], "Late", "No check-out"),
         "2026-10-26": ([], ["19:06:20"], None, "No check-in"),
         "2026-10-31": (["09:58:38"], [], "Late", "No check-out"),

@@ -13,7 +13,7 @@ FOOTER_TEXT = "Employee attendance | Extracted from supplied biometric logs"
 
 MARGIN = 11.0
 CONTENT_W = 210 - 2 * MARGIN
-COLS = (("Date", 34.7), ("Day", 14.0), ("Check in", 32.7), ("Check out", 32.0), ("Arrival", 25.0), ("Record note", 49.6))
+COLS = (("Date", 27.0), ("Day", 11.0), ("Shift", 13.0), ("Check in", 29.5), ("Check out", 29.5), ("Arrival", 22.0), ("Record note", 56.0))
 LINE_H = 3.3
 ROW_PAD = 2.1
 BOTTOM_LIMIT = 297 - 20
@@ -81,7 +81,7 @@ def _row(pdf, day, index):
     lines = max(1, len(day["check_in"]), len(day["check_out"]))
     note = day["note_text"]
     pdf.set_font("Helvetica", "", 7)
-    note_width = COLS[5][1] - 2
+    note_width = COLS[6][1] - 2
     note_lines = pdf.multi_cell(note_width, LINE_H, _t(note), dry_run=True, output="LINES") if note != "-" else [note]
     lines = max(lines, len(note_lines))
     height = lines * LINE_H + ROW_PAD
@@ -101,14 +101,18 @@ def _row(pdf, day, index):
     pdf.set_xy(x + 1.6, text_y)
     pdf.cell(COLS[1][1], LINE_H, day["weekday"])
     x += COLS[1][1]
-    for key, width in (("check_in", COLS[2][1]), ("check_out", COLS[3][1])):
+    pdf.set_xy(x + 1.6, text_y)
+    pdf.set_text_color(*(NAVY if day["shift"] else GREY))
+    pdf.cell(COLS[2][1], LINE_H, day["shift"] or "-")
+    x += COLS[2][1]
+    for key, width in (("check_in", COLS[3][1]), ("check_out", COLS[4][1])):
         values = day[key] or ["-"]
         for n, value in enumerate(values):
             pdf.set_xy(x + 1.6, text_y + n * LINE_H)
             pdf.set_text_color(*(NAVY if day[key] else GREY))
             pdf.cell(width, LINE_H, value)
         x += width
-    arrival_w = COLS[4][1]
+    arrival_w = COLS[5][1]
     if day["arrival"]:
         on_time = day["arrival"] == "On time"
         pdf.set_fill_color(*(GREEN_BG if on_time else RED_BG))
@@ -147,7 +151,12 @@ def _report(pdf, report):
     pdf.set_font("Helvetica", "", 9)
     pdf.set_text_color(*GREY)
     pdf.cell(CONTENT_W, 5, _t(report["meta_line"]))
-    pdf.set_y(36)
+    pdf.set_y(33.5)
+    pdf.set_x(MARGIN)
+    pdf.set_font("Helvetica", "", 7.5)
+    pdf.set_text_color(*LABEL_GREY)
+    pdf.cell(CONTENT_W, 4, _t(f"Attendance rules   {report['rules']['day_text']}   |   {report['rules']['night_text']}"))
+    pdf.set_y(40)
     _cards(pdf, report["summary"])
     _table_header(pdf)
     for index, day in enumerate(report["days"]):

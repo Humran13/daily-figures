@@ -9,7 +9,7 @@ from webapp.models.security_attendance import (
 )
 from webapp.services import section_access_service
 from webapp.services.audit_service import record_audit
-from webapp.services.security_attendance import import_service, parsers, report_service
+from webapp.services.security_attendance import import_service, parsers, report_service, settings_service
 
 # Access model: the Security section's own authorization is the ONLY gate.
 # Every route needs (1) a session logged into the Security section (the
@@ -155,6 +155,30 @@ def summary():
         "first_punch_at": first.isoformat(sep=" ") if first else None,
         "last_punch_at": last.isoformat(sep=" ") if last else None,
     })
+
+
+@security_attendance_bp.route("/settings", methods=["GET"])
+@login_required
+def get_settings():
+    return jsonify(settings_service.get_rules().to_dict())
+
+
+@security_attendance_bp.route("/settings", methods=["PUT"])
+@login_required
+def put_settings():
+    """Server-authoritative: the shift/arrival of any punch is always computed from these saved rules."""
+    try:
+        before, after = settings_service.save_rules(request.get_json(silent=True), current_user())
+        record_audit(current_user(), "security_attendance_settings", "security_attendance_settings",
+                     entity_id=1, before=before, after=after)
+        db.session.commit()
+    except settings_service.SettingsError as e:
+        db.session.rollback()
+        return jsonify({"error": e.errors[0], "errors": e.errors}), 400
+    except Exception:
+        db.session.rollback()
+        raise
+    return jsonify(after)
 
 
 def _period_args():
