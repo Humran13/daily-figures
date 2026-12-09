@@ -351,6 +351,7 @@ def build_employee_report(employee, punches, period, coverage, sources, rules=No
         "kicker": "BIOMETRIC ATTENDANCE REPORT" + (f" - {shift_label.upper()}" if wanted else ""),
         "shift_filter": {"value": shift, "label": shift_label}, "sort": sort,
         "labels": {"days_without_records": without_label},
+        "empty_message": (f"No {shift_label} records for this period." if wanted and not days else None),
         "summary": summary, "days": days, "footnote": footnote, "sources": sources,
         "rules": rules_info,
     }
@@ -382,8 +383,13 @@ def build_reports(month=None, date_from=None, date_to=None, user_id=None, search
         people = [p for p in people if needle in p["name"].casefold() or needle in p["user_id"].casefold()]
     sources = _source_files(period[0], period[1])
     rules = settings_service.get_rules()
-    return [build_employee_report(p, by_user.get(p["user_id"], []), period, (first_at, last_at), sources, rules, shift, sort)
-            for p in people]
+    reports = [build_employee_report(p, by_user.get(p["user_id"], []), period, (first_at, last_at), sources, rules, shift, sort)
+               for p in people]
+    if SHIFT_FILTERS[shift] and user_id is None:
+        # A shift filter is an inclusion filter for the all-employees list: nobody with zero work periods
+        # of that shift is listed (or reported). An explicitly chosen employee is still reported.
+        reports = [r for r in reports if r["summary"]["days_with_records"] > 0]
+    return reports
 
 
 def overview_row(report):

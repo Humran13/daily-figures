@@ -206,3 +206,114 @@ def test_engine_rejects_unknown_options_directly():
     with pytest.raises(report_service.ReportOptionError):
         report_service.normalise_sort("name")
     assert report_service.normalise_shift(None) == "all" and report_service.normalise_sort("") == "date_asc"
+
+
+# ---------- inclusion filter: employees with zero matching work periods are omitted ----------
+
+ZERO = [
+    (40, "2026-10-05 07:45:00", 0), (40, "2026-10-05 17:00:00", 1),      # A: Day only
+    (41, "2026-10-12 18:05:00", 0), (41, "2026-10-13 04:58:00", 1),      # B: Night only (crosses midnight)
+    (42, "2026-10-06 07:50:00", 0), (42, "2026-10-06 16:00:00", 1),      # C: Day + Night
+    (42, "2026-10-07 18:10:00", 0), (42, "2026-10-08 04:30:00", 1),
+    (43, "2026-10-31 18:00:00", 0), (43, "2026-11-01 04:55:00", 1),      # D: Night only, month boundary
+]
+
+
+@pytest.fixture()
+def zero(sec):  # noqa: F811
+    assert _post(sec, "/import", [("z_attlog.dat", make_attlog(ZERO))]).status_code == 201
+    return sec
+
+
+def ids(c, path, qs):
+    res = c.get(f"{BASE}{path}?{qs}")
+    assert res.status_code == 200
+    data = res.get_json()
+    return [r["user_id"] for r in data["rows"]] if "rows" in data else [r["employee"]["user_id"] for r in data["reports"]]
+
+
+@pytest.mark.parametrize("path", ["/overview", "/report"])
+def test_day_and_night_filters_omit_employees_with_no_matching_periods(zero, path):
+    assert ids(zero, path, "month=2026-10&shift=all") == ["40", "41", "42", "43"]
+    assert ids(zero, path, "month=2026-10&shift=day") == ["40", "42"]
+    assert ids(zero, path, "month=2026-10&shift=night") == ["41", "42", "43"]
+
+
+def test_all_shifts_still_lists_everyone_including_zero_record_employees(zero):
+    plain = ids(zero, "/overview", "month=2026-10")
+    assert plain == ids(zero, "/overview", "month=2026-10&shift=all")
+    assert {"40", "41", "42", "43"} <= set(plain)
+    other = ids(zero, "/overview", "month=2026-09&shift=all")   # nobody punched in September
+    assert other == []
+
+
+def test_filtered_overview_never_lists_a_zero_days_with_records_row(zero):
+    for shift in ("day", "night"):
+        rows = zero.get(f"{BASE}/overview?month=2026-10&shift={shift}").get_json()["rows"]
+        assert rows and all(r["days_with_records"] > 0 for r in rows)
+    c = {r["user_id"]: r for r in zero.get(f"{BASE}/overview?month=2026-10&shift=night").get_json()["rows"]}
+    assert c["42"]["days_with_records"] == 1 and c["42"]["total_punches"] == 2
+    assert c["42"]["days_without_records"] == 26   # covered 5-31 Oct (27 days) minus the one Night day
+
+
+def test_search_combines_with_the_inclusion_filter(zero):
+    assert ids(zero, "/overview", "month=2026-10&shift=night&q=40") == []          # Day-only employee
+    assert ids(zero, "/overview", "month=2026-10&shift=night&q=41") == ["41"]
+    assert ids(zero, "/overview", "month=2026-10&shift=day&q=41") == []
+    assert ids(zero, "/overview", "month=2026-10&shift=day&q=40") == ["40"]
+    assert ids(zero, "/overview", "month=2026-10&shift=all&q=40") == ["40"]
+
+
+def test_overview_reports_the_requested_filter_even_when_empty(zero):
+    d = zero.get(f"{BASE}/overview?month=2026-10&shift=night&q=40").get_json()
+    assert d["rows"] == [] and d["shift_filter"] == {"value": "night", "label": "Night Shift"}
+
+
+def test_everyone_reports_and_exports_include_only_matching_employees(zero):
+    assert ids(zero, "/report", "month=2026-10&shift=night") == ["41", "42", "43"]
+    assert ids(zero, "/report", "month=2026-10&shift=day") == ["40", "42"]
+    cells = _xlsx_cells(zero.get(f"{BASE}/report.xlsx?month=2026-10&shift=night"))
+    assert {"41", "42", "43"} <= set(cells) and "40" not in cells
+    from openpyxl import load_workbook
+    wb = load_workbook(io.BytesIO(zero.get(f"{BASE}/report.xlsx?month=2026-10&shift=day").data))
+    users = [r[0].value for r in wb["Summary"].iter_rows(min_row=5) if r[0].value is not None]
+    assert [str(u) for u in users] == ["40", "42"]
+    pdf = zero.get(f"{BASE}/report.pdf?month=2026-10&shift=night")
+    assert pdf.status_code == 200 and pdf.data.startswith(b"%PDF")
+    docx = zero.get(f"{BASE}/report.docx?month=2026-10&shift=day")
+    assert docx.status_code in (200, 501)
+
+
+def test_empty_everyone_exports_still_succeed(zero):
+    for fmt in ("pdf", "xlsx", "docx"):
+        res = zero.get(f"{BASE}/report.{fmt}?month=2026-10&shift=night&q=40")
+        assert res.status_code in (200, 501), fmt
+    assert zero.get(f"{BASE}/report?month=2026-09&shift=night").get_json() == {"reports": []}
+
+
+def test_explicit_employee_is_still_reported_with_a_clear_message(zero):
+    (r,) = zero.get(f"{BASE}/report?month=2026-10&shift=night&user_id=40").get_json()["reports"]
+    assert r["days"] == [] and r["summary"]["days_with_records"] == 0
+    assert r["empty_message"] == "No Night Shift records for this period."
+    (full,) = zero.get(f"{BASE}/report?month=2026-10&user_id=40").get_json()["reports"]
+    assert full["empty_message"] is None
+    assert zero.get(f"{BASE}/report.pdf?month=2026-10&shift=night&user_id=40").status_code == 200
+    assert zero.get(f"{BASE}/report?month=2026-10&shift=night&user_id=999").status_code == 404
+
+
+@pytest.mark.parametrize("sort", ["date_asc", "date_desc", "day_first", "night_first"])
+def test_sorting_never_brings_excluded_employees_back(zero, sort):
+    assert ids(zero, "/report", f"month=2026-10&shift=night&sort={sort}") == ["41", "42", "43"]
+    assert ids(zero, "/report", f"month=2026-10&shift=day&sort={sort}") == ["40", "42"]
+
+
+def test_cross_midnight_and_month_boundary_count_as_night_records(zero):
+    assert "41" in ids(zero, "/overview", "month=2026-10&shift=night")        # 18:05 IN, next-morning OUT
+    assert "43" in ids(zero, "/overview", "month=2026-10&shift=night")        # 31 Oct Night, 1 Nov OUT: October
+    assert "43" not in ids(zero, "/overview", "month=2026-11&shift=night")    # the 1 Nov checkout is no November shift
+    assert "43" not in ids(zero, "/overview", "month=2026-11&shift=day")
+
+
+def test_invalid_shift_is_still_rejected(zero):
+    assert zero.get(f"{BASE}/overview?month=2026-10&shift=evening").status_code == 400
+    assert zero.get(f"{BASE}/report?month=2026-10&shift=evening").status_code == 400

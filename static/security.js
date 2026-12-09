@@ -154,7 +154,12 @@
   }
   // The server validates shift/sort; the page only passes the chosen values along.
   function viewQuery() { return 'shift=' + encodeURIComponent($('shiftSelect').value) + '&sort=' + encodeURIComponent($('sortSelect').value); }
-  var exportView = '', overviewWithout = 'Days without records';
+  var exportView = '', overviewWithout = 'Days without records', overviewShift = 'all';
+  function emptyMessage(shift) {
+    if (shift === 'day') return 'No employees have Day Shift attendance records for this period.';
+    if (shift === 'night') return 'No employees have Night Shift attendance records for this period.';
+    return 'No employees match.';
+  }
   function renderEmpSelect() {
     var q = $('empSearch').value.trim().toLowerCase();
     var cur = $('empSelect').value;
@@ -169,6 +174,7 @@
     if (!r.ok) { $('overview').innerHTML = '<p class="msgs err">' + esc(r.data.error || 'Could not load.') + '</p>'; return; }
     overviewRows = r.data.rows || [];
     var sf = r.data.shift_filter || {value: 'all', label: 'All Shifts'};
+    overviewShift = sf.value;
     overviewWithout = sf.value === 'all' ? 'Days without records' : 'Days without ' + sf.label + ' records';
     $('overviewTitle').textContent = 'All employees — ' + (sf.value !== 'all' ? sf.label + ' — ' : '') + (r.data.period.title || '') + (r.data.period.range_label ? ' (' + r.data.period.range_label + ')' : '');
     renderOverview();
@@ -193,7 +199,7 @@
         '</td><td class="num" data-label="On-time">' + r.on_time + '</td><td class="num" data-label="Late">' + r.late +
         '</td><td class="num" data-label="Total punches">' + r.total_punches + '</td>' +
         '<td><button class="btn" type="button" data-view="' + esc(r.user_id) + '">View report</button></td></tr>';
-    }).join('') : '<tr><td colspan="8">No employees match.</td></tr>') + '</tbody></table>';
+    }).join('') : '<tr><td colspan="8">' + esc(overviewRows.length ? 'No employees match.' : emptyMessage(overviewShift)) + '</td></tr>') + '</tbody></table>';
     $('overview').querySelectorAll('[data-sort]').forEach(function (th) {
       th.addEventListener('click', function () {
         var k = th.dataset.sort;
@@ -238,7 +244,7 @@
     exportLinks(userId);
     var reports = r.data.reports || [];
     $('reportPreview').innerHTML = reports.map(renderReport).join('') ||
-      '<p class="hint">No employees to report.</p>';
+      '<p class="hint">' + esc(emptyMessage($('shiftSelect').value) === 'No employees match.' ? 'No employees to report.' : emptyMessage($('shiftSelect').value)) + '</p>';
     flash(reports.length === 1 ? 'Report ready.' : reports.length + ' employee reports ready — scroll, print or export.', 'ok');
     $('reportPreview').scrollIntoView({behavior: 'smooth', block: 'start'});
   }
@@ -260,7 +266,7 @@
       '<div><b class="green">' + s.on_time + '</b>On-time check-ins</div><div><b class="red">' + s.late + '</b>Late check-ins</div>' +
       '<div><b>' + s.total_punches + '</b>Total punches</div></div>' +
       '<div class="sr-scroll"><table><thead><tr><th>Work date</th><th>Day</th><th>Shift</th><th>Check in</th><th>Check out</th><th>Arrival</th><th>Record note</th></tr></thead><tbody>' +
-      (rows || '<tr><td colspan="7" class="dim">No attendance data has been imported for this period.</td></tr>') + '</tbody></table></div>' +
+      (rows || '<tr><td colspan="7" class="dim">' + esc(r.empty_message || 'No attendance data has been imported for this period.') + '</td></tr>') + '</tbody></table></div>' +
       '<div class="foot-h">Reading the records</div><div class="foot">' + esc(r.footnote) + '</div>' +
       '<div class="pagefoot">Employee attendance | Extracted from supplied biometric logs</div></article>';
   }

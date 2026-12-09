@@ -46,6 +46,7 @@ const ROWS = [
   [32, '2026-10-14 18:40:00', 0], [32, '2026-10-15 04:00:00', 1],
   [32, '2026-10-31 18:00:00', 0], [32, '2026-11-01 04:55:00', 1],
   [33, '2026-10-06 08:30:00', 0], [33, '2026-10-06 16:00:00', 1],
+  [35, '2026-10-20 18:10:00', 0], [35, '2026-10-21 04:30:00', 1],
 ];
 async function preview(page) {
   await Promise.all([page.waitForResponse((r) => r.url().includes('/api/security/attendance/report?') && r.ok()), page.click('#previewBtn')]);
@@ -55,7 +56,7 @@ const norm = async (loc) => (await loc.innerText()).replace(/\s+/g, ' ');
 test('Shift filter and sorting: screen, combinations, exports, layout', async ({ page }) => {
   await login(page, 'sec-mgr', 'security');
   await page.goto('/security.html#import');
-  await page.setInputFiles('#userFile', { name: 'user.dat', mimeType: 'application/octet-stream', buffer: userDat([[32, 'Filter Tester'], [33, 'Other Person']]) });
+  await page.setInputFiles('#userFile', { name: 'user.dat', mimeType: 'application/octet-stream', buffer: userDat([[32, 'Filter Tester'], [33, 'Other Person'], [34, 'Empty Person'], [35, 'Night Only']]) });
   await page.setInputFiles('#attFiles', [{ name: 'CKO_attlog.dat', mimeType: 'application/octet-stream', buffer: attlog(ROWS) }]);
   await page.click('#analyseBtn');
   await expect(page.locator('#importBtn')).toBeEnabled();
@@ -84,11 +85,39 @@ test('Shift filter and sorting: screen, combinations, exports, layout', async ({
   expect(nightRow).not.toBe(allRow);
   await page.selectOption('#shiftSelect', 'day');
   await expect(page.locator('#overview thead')).toContainText('Days without Day Shift records');
-  // Search + shift: the other employee only has a Day shift, so Night leaves no match.
-  await page.fill('#empSearch', 'Other Person');
+  // Inclusion filter: employees with zero records of the selected shift are omitted entirely.
+  await page.fill('#empSearch', '');
+  const names = async () => (await page.locator('#overview tbody tr').allInnerTexts()).map((s) => s.replace(/\s+/g, ' '));
+  const listed = async () => { const n = await names(); return ['Filter Tester', 'Other Person', 'Empty Person', 'Night Only'].filter((x) => n.some((r) => r.includes(x))); };
+  await page.selectOption('#shiftSelect', 'all');
+  await expect.poll(listed).toEqual(['Filter Tester', 'Other Person', 'Empty Person', 'Night Only']);
+  await page.selectOption('#shiftSelect', 'day');
+  await expect.poll(listed).toEqual(['Filter Tester', 'Other Person']);
   await page.selectOption('#shiftSelect', 'night');
-  await expect(page.locator('#overview tbody')).toContainText('Other Person');
-  await expect(page.locator('#overview tbody tr td.num').nth(0)).toHaveText('0');   // no Night records
+  await expect.poll(listed).toEqual(['Filter Tester', 'Night Only']);
+  for (const shift of ['day', 'night']) {
+    await page.selectOption('#shiftSelect', shift);
+    await expect.poll(async () => (await page.locator('#overview tbody tr').count()) > 0).toBeTruthy();
+    for (const cell of await page.locator('#overview tbody tr td[data-label="Days with records"]').allInnerTexts()) expect(Number(cell)).toBeGreaterThan(0);
+  }
+  // Search + shift: a Day-only employee has no Night records, so nothing is listed.
+  await page.selectOption('#shiftSelect', 'night');
+  await page.fill('#empSearch', 'Other Person');
+  await expect(page.locator('#overview tbody')).toContainText('No employees match.');
+  await page.fill('#empSearch', 'Night Only');
+  await expect(page.locator('#overview tbody')).toContainText('Night Only');
+  // Sorting never brings excluded employees back.
+  await page.fill('#empSearch', '');
+  await page.selectOption('#sortSelect', 'day_first');
+  await page.click('#everyoneBtn');
+  await expect(page.locator('.sr')).toHaveCount(2);
+  await expect(page.locator('.sr .name')).toHaveText(['Filter Tester', 'Night Only']);
+  await page.selectOption('#sortSelect', 'date_asc');
+  await page.selectOption('#shiftSelect', 'day');
+  await page.click('#everyoneBtn');
+  await expect(page.locator('.sr')).toHaveCount(2);
+  await expect(page.locator('.sr .name')).toHaveText(['Filter Tester', 'Other Person']);
+  await page.selectOption('#shiftSelect', 'night');
   await page.fill('#empSearch', 'Filter Tester');
   await noOverflow(page);
 
