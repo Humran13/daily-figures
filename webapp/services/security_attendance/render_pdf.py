@@ -51,10 +51,10 @@ def _table_header(pdf):
     pdf.set_y(y + 6.8)
 
 
-def _cards(pdf, summary):
+def _cards(pdf, summary, without_label="Days without records"):
     cards = (
         (summary["days_with_records"], "Days with records", NAVY),
-        (summary["days_without_records"], "Days without records", NAVY),
+        (summary["days_without_records"], without_label, NAVY),
         (summary["on_time"], "On-time check-ins", GREEN_TXT),
         (summary["late"], "Late check-ins", RED_TXT),
         (summary["total_punches"], "Total punches", NAVY),
@@ -140,7 +140,7 @@ def _report(pdf, report):
     pdf.set_x(MARGIN)
     pdf.set_font("Helvetica", "B", 8)
     pdf.set_text_color(*LABEL_GREY)
-    pdf.cell(CONTENT_W, 4, "BIOMETRIC ATTENDANCE REPORT")
+    pdf.cell(CONTENT_W, 4, _t(report["kicker"]))
     pdf.set_y(17)
     pdf.set_x(MARGIN)
     pdf.set_font("Helvetica", "B", 22)
@@ -157,7 +157,7 @@ def _report(pdf, report):
     pdf.set_text_color(*LABEL_GREY)
     pdf.cell(CONTENT_W, 4, _t(f"Attendance rules   {report['rules']['day_text']}   |   {report['rules']['night_text']}"))
     pdf.set_y(40)
-    _cards(pdf, report["summary"])
+    _cards(pdf, report["summary"], report["labels"]["days_without_records"])
     _table_header(pdf)
     for index, day in enumerate(report["days"]):
         if _row(pdf, day, index) is None:

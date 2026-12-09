@@ -25,7 +25,7 @@ def _sheet_name(report, used):
 
 
 def _employee_sheet(ws, report):
-    ws["A1"] = "BIOMETRIC ATTENDANCE REPORT"
+    ws["A1"] = report["kicker"]
     ws["A1"].font = Font(bold=True, size=9, color="5A6673")
     ws["A2"] = report["employee"]["name"]
     ws["A2"].font = Font(bold=True, size=18, color="16324F")
@@ -35,7 +35,7 @@ def _employee_sheet(ws, report):
     ws["A4"] = f"Attendance rules: {report['rules']['day_text']}   |   {report['rules']['night_text']}"
     ws["A4"].font = Font(size=9, color="5A6673")
     s = report["summary"]
-    labels = (("Days with records", s["days_with_records"]), ("Days without records", s["days_without_records"]),
+    labels = (("Days with records", s["days_with_records"]), (report["labels"]["days_without_records"], s["days_without_records"]),
               ("On-time check-ins", s["on_time"]), ("Late check-ins", s["late"]), ("Total punches", s["total_punches"]))
     for i, (label, value) in enumerate(labels, start=1):
         ws.cell(row=5, column=i, value=label).font = Font(size=9, color="5A6673")
@@ -83,8 +83,9 @@ def render_xlsx(reports, title="Attendance"):
         ws["A1"] = "Biometric attendance summary"
         ws["A1"].font = Font(bold=True, size=14, color="16324F")
         if reports:
-            ws["A2"] = f"{reports[0]['period']['title']}   |   {reports[0]['period']['range_label']}"
-        heads = ("User ID", "Employee", "Days with records", "Days without records", "On-time check-ins",
+            ws["A2"] = (f"{reports[0]['period']['title']}   |   {reports[0]['period']['range_label']}"
+                        + (f"   |   Shift: {reports[0]['shift_filter']['label']}" if reports[0]['shift_filter']['value'] != "all" else ""))
+        heads = ("User ID", "Employee", "Days with records", (reports[0]["labels"]["days_without_records"] if reports else "Days without records"), "On-time check-ins",
                  "Late check-ins", "Total punches")
         for i, head in enumerate(heads, start=1):
             c = ws.cell(row=4, column=i, value=head)

@@ -324,5 +324,5 @@ def test_client_supplied_shift_or_arrival_is_ignored(sec):
     res = sec.put(BASE + "/settings", json={**GOOD, "shift": "night", "arrival": "on_time", "work_date": "2020-01-01"})
     assert res.status_code == 200 and "shift" not in res.get_json()
     _post(sec, "/import", [("a_attlog.dat", make_attlog([(20, "2026-10-12 10:00:00", 0)]))])
-    (rep,) = sec.get(BASE + "/report?month=2026-10&user_id=20&shift=night&arrival=on_time").get_json()["reports"]
+    (rep,) = sec.get(BASE + "/report?month=2026-10&user_id=20&shift_override=night&arrival=on_time").get_json()["reports"]
     assert [(d["shift"], d["arrival"]) for d in rep["days"] if d["has_record"]] == [("Day", "Late")]

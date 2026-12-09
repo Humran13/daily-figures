@@ -188,7 +188,8 @@ def _period_args():
 def _reports(include_search=False):
     return report_service.build_reports(
         user_id=request.args.get("user_id") or None,
-        search=request.args.get("q") if include_search else None, **_period_args(),
+        search=request.args.get("q") if include_search else None,
+        shift=request.args.get("shift"), sort=request.args.get("sort"), **_period_args(),
     )
 
 
@@ -197,13 +198,14 @@ def _reports(include_search=False):
 def overview():
     try:
         reports = _reports(include_search=True)
-    except report_service.ReportPeriodError as e:
+    except (report_service.ReportPeriodError, report_service.ReportOptionError) as e:
         return jsonify({"error": str(e)}), 400
     first = reports[0]["period"] if reports else None
     start, end, title = report_service.resolve_period(**_period_args())
     return jsonify({
         "period": first or {"title": title, "start": start.isoformat(), "end": end.isoformat(), "range_label": ""},
         "rows": [report_service.overview_row(r) for r in reports],
+        "shift_filter": reports[0]["shift_filter"] if reports else {"value": "all", "label": "All Shifts"},
     })
 
 
@@ -212,7 +214,7 @@ def overview():
 def report():
     try:
         reports = _reports()
-    except report_service.ReportPeriodError as e:
+    except (report_service.ReportPeriodError, report_service.ReportOptionError) as e:
         return jsonify({"error": str(e)}), 400
     if request.args.get("user_id") and not reports:
         return jsonify({"error": "Employee not found."}), 404
@@ -233,7 +235,7 @@ def export(fmt):
         return jsonify({"error": "unsupported format"}), 400
     try:
         reports = _reports()
-    except report_service.ReportPeriodError as e:
+    except (report_service.ReportPeriodError, report_service.ReportOptionError) as e:
         return jsonify({"error": str(e)}), 400
     if request.args.get("user_id") and not reports:
         return jsonify({"error": "Employee not found."}), 404

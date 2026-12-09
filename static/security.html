@@ -64,6 +64,23 @@
             <label for="empSelect">Employee</label>
             <select id="empSelect"></select>
           </div>
+          <div class="field">
+            <label for="shiftSelect">Shift</label>
+            <select id="shiftSelect">
+              <option value="all" selected>All Shifts</option>
+              <option value="day">Day Shift</option>
+              <option value="night">Night Shift</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sortSelect">Sort report rows</label>
+            <select id="sortSelect">
+              <option value="date_asc" selected>Work date: oldest first</option>
+              <option value="date_desc">Work date: newest first</option>
+              <option value="day_first">Shift: Day first</option>
+              <option value="night_first">Shift: Night first</option>
+            </select>
+          </div>
           <div class="actions">
             <button class="btn btn-primary" id="previewBtn" type="button">Preview</button>
             <button class="btn" id="everyoneBtn" type="button">Generate Reports for Everyone</button>
