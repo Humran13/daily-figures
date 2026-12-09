@@ -233,7 +233,41 @@ def _not_included(a, b):
     return f"{span} {verb} not included."
 
 
-def build_employee_report(employee, punches, period, coverage, sources, rules=None):
+SHIFT_FILTERS = {"all": None, "day": settings_service.SHIFT_DAY, "night": settings_service.SHIFT_NIGHT}
+SHIFT_LABELS = {"all": "All Shifts", "day": "Day Shift", "night": "Night Shift"}
+SORTS = ("date_asc", "date_desc", "day_first", "night_first")
+
+
+class ReportOptionError(ValueError):
+    """An unknown shift or sort value (never guessed at)."""
+
+
+def normalise_shift(value):
+    value = "all" if value in (None, "") else str(value).strip().lower()
+    if value not in SHIFT_FILTERS:
+        raise ReportOptionError("Shift must be all, day or night.")
+    return value
+
+
+def normalise_sort(value):
+    value = "date_asc" if value in (None, "") else str(value).strip().lower()
+    if value not in SORTS:
+        raise ReportOptionError("Sort must be date_asc, date_desc, day_first or night_first.")
+    return value
+
+
+def sort_rows(rows, sort):
+    """Order report rows. Shift sorts group by shift, then work date ascending; rows with no shift go last."""
+    if sort == "date_asc":
+        return rows
+    if sort == "date_desc":
+        return sorted(rows, key=lambda r: r["date"], reverse=True)
+    first = settings_service.SHIFT_DAY if sort == "day_first" else settings_service.SHIFT_NIGHT
+    rank = lambda r: 2 if r["shift"] is None else (0 if r["shift"] == first else 1)
+    return sorted(rows, key=lambda r: (rank(r), r["date"]))
+
+
+def build_employee_report(employee, punches, period, coverage, sources, rules=None, shift="all", sort="date_asc"):
     """
     employee: {"user_id", "name", "matched"}; punches: this employee's punches
     around the period (a list of {"at","status"}; a {date: [punches]} map is
@@ -242,6 +276,8 @@ def build_employee_report(employee, punches, period, coverage, sources, rules=No
     rules: saved Attendance Settings (defaults when omitted).
     """
     rules = rules or settings_service.DEFAULT_RULES
+    shift, sort = normalise_shift(shift), normalise_sort(sort)
+    wanted = SHIFT_FILTERS[shift]
     if isinstance(punches, dict):
         punches = [p for day_punches in punches.values() for p in day_punches]
     start, end, title = period
@@ -258,8 +294,13 @@ def build_employee_report(employee, punches, period, coverage, sources, rules=No
         day = cov_start
         while day <= cov_end:
             todays = sorted(by_work_date.get(day, []), key=lambda x: x["anchor"])
+            if wanted:
+                # Shift filter: only that shift's work periods; no-record and orphan rows are not shown.
+                todays = [pr for pr in todays if pr["shift"] == wanted]
             if todays:
                 rows = [build_period_row(pr, rules) for pr in todays]
+            elif wanted:
+                rows = []
             else:
                 # punches ON this calendar date that close the previous evening's Night shift
                 carried = any(pr["work_date"] == day - timedelta(days=1) and any(t.date() == day for t in pr["outs"])
@@ -282,8 +323,11 @@ def build_employee_report(employee, punches, period, coverage, sources, rules=No
             day += timedelta(days=1)
     else:
         cov_start = cov_end = None
+    days = sort_rows(days, sort)
     shown = range_label(cov_start, cov_end) if cov_start else "No imported data in this period"
     rules_info = rules.to_dict()
+    shift_label = SHIFT_LABELS[shift]
+    without_label = "Days without records" if not wanted else f"Days without {shift_label} records"
     footnote = (
         f"Source: {', '.join(sources) if sources else 'no imported attendance file covers this period'}. "
         f"Device status 0 is treated as check-in and 1 as check-out (inferred, not independently confirmed). "
@@ -292,6 +336,9 @@ def build_employee_report(employee, punches, period, coverage, sources, rules=No
         f"arrival; after-midnight Night check-ins belong to the previous evening's work date. "
         f"Days without records include weekends and are not confirmed absences."
     )
+    if wanted:
+        footnote += (f" Filtered to {shift_label}: only {shift_label} work periods are listed and counted; "
+                     f"'{without_label}' counts days in the covered range with no {shift_label} record.")
     extra = _period_notes(title, start, end, cov_start, cov_end, last_at) if cov_start else []
     if extra:
         footnote += " " + " ".join(extra)
@@ -300,7 +347,10 @@ def build_employee_report(employee, punches, period, coverage, sources, rules=No
         "period": {"title": title, "start": start.isoformat(), "end": end.isoformat(),
                    "covered_start": cov_start.isoformat() if cov_start else None,
                    "covered_end": cov_end.isoformat() if cov_end else None, "range_label": shown},
-        "meta_line": f"User ID: {employee['user_id']}   |   {title}   |   {shown}",
+        "meta_line": f"User ID: {employee['user_id']}   |   {title}   |   {shown}" + (f"   |   Shift: {shift_label}" if wanted else ""),
+        "kicker": "BIOMETRIC ATTENDANCE REPORT" + (f" - {shift_label.upper()}" if wanted else ""),
+        "shift_filter": {"value": shift, "label": shift_label}, "sort": sort,
+        "labels": {"days_without_records": without_label},
         "summary": summary, "days": days, "footnote": footnote, "sources": sources,
         "rules": rules_info,
     }
@@ -318,8 +368,9 @@ def list_employees(user_ids_with_punches=()):
     return people
 
 
-def build_reports(month=None, date_from=None, date_to=None, user_id=None, search=None):
+def build_reports(month=None, date_from=None, date_to=None, user_id=None, search=None, shift="all", sort="date_asc"):
     """Reports for one employee (user_id) or everyone, from the same stored punches."""
+    shift, sort = normalise_shift(shift), normalise_sort(sort)
     period = resolve_period(month, date_from, date_to)
     by_user, first_at, last_at = load_period_data(period[0], period[1])
     in_period = [uid for uid, rows in by_user.items() if any(period[0] <= r["at"].date() <= period[1] for r in rows)]
@@ -331,7 +382,7 @@ def build_reports(month=None, date_from=None, date_to=None, user_id=None, search
         people = [p for p in people if needle in p["name"].casefold() or needle in p["user_id"].casefold()]
     sources = _source_files(period[0], period[1])
     rules = settings_service.get_rules()
-    return [build_employee_report(p, by_user.get(p["user_id"], []), period, (first_at, last_at), sources, rules)
+    return [build_employee_report(p, by_user.get(p["user_id"], []), period, (first_at, last_at), sources, rules, shift, sort)
             for p in people]
 
 
@@ -341,5 +392,5 @@ def overview_row(report):
         "user_id": report["employee"]["user_id"], "name": report["employee"]["name"],
         "matched": report["employee"]["matched"], "days_with_records": s["days_with_records"],
         "days_without_records": s["days_without_records"], "on_time": s["on_time"], "late": s["late"],
-        "total_punches": s["total_punches"],
+        "total_punches": s["total_punches"], "labels": report["labels"],
     }

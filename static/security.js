@@ -152,6 +152,9 @@
     if (v === '__range') return 'date_from=' + encodeURIComponent($('dateFrom').value) + '&date_to=' + encodeURIComponent($('dateTo').value);
     return 'month=' + encodeURIComponent(v);
   }
+  // The server validates shift/sort; the page only passes the chosen values along.
+  function viewQuery() { return 'shift=' + encodeURIComponent($('shiftSelect').value) + '&sort=' + encodeURIComponent($('sortSelect').value); }
+  var exportView = '', overviewWithout = 'Days without records';
   function renderEmpSelect() {
     var q = $('empSearch').value.trim().toLowerCase();
     var cur = $('empSelect').value;
@@ -162,10 +165,12 @@
     if (cur && list.some(function (e) { return e.user_id === cur; })) $('empSelect').value = cur;
   }
   async function loadOverview() {
-    var r = await api('/overview?' + periodQuery());
+    var r = await api('/overview?' + periodQuery() + '&shift=' + encodeURIComponent($('shiftSelect').value));
     if (!r.ok) { $('overview').innerHTML = '<p class="msgs err">' + esc(r.data.error || 'Could not load.') + '</p>'; return; }
     overviewRows = r.data.rows || [];
-    $('overviewTitle').textContent = 'All employees — ' + (r.data.period.title || '') + (r.data.period.range_label ? ' (' + r.data.period.range_label + ')' : '');
+    var sf = r.data.shift_filter || {value: 'all', label: 'All Shifts'};
+    overviewWithout = sf.value === 'all' ? 'Days without records' : 'Days without ' + sf.label + ' records';
+    $('overviewTitle').textContent = 'All employees — ' + (sf.value !== 'all' ? sf.label + ' — ' : '') + (r.data.period.title || '') + (r.data.period.range_label ? ' (' + r.data.period.range_label + ')' : '');
     renderOverview();
   }
   function renderOverview() {
@@ -178,13 +183,13 @@
       return (x < y ? -1 : x > y ? 1 : 0) * sortDir;
     });
     var cols = [['user_id', 'User ID'], ['name', 'Employee'], ['days_with_records', 'Days with records'],
-                ['days_without_records', 'Days without records'], ['on_time', 'On-time'], ['late', 'Late'], ['total_punches', 'Total punches']];
+                ['days_without_records', overviewWithout], ['on_time', 'On-time'], ['late', 'Late'], ['total_punches', 'Total punches']];
     $('overview').innerHTML = '<table class="grid stack"><thead><tr>' + cols.map(function (c) {
       return '<th class="sort" data-sort="' + c[0] + '">' + c[1] + (sortKey === c[0] ? (sortDir > 0 ? ' ▲' : ' ▼') : '') + '</th>';
     }).join('') + '<th></th></tr></thead><tbody>' + (rows.length ? rows.map(function (r) {
       return '<tr><td data-label="User ID">' + esc(r.user_id) + '</td><td data-label="Employee">' + esc(r.name) +
         (r.matched ? '' : ' <span class="pill warn">unmatched</span>') + '</td>' +
-        '<td class="num" data-label="Days with records">' + r.days_with_records + '</td><td class="num" data-label="Days without records">' + r.days_without_records +
+        '<td class="num" data-label="Days with records">' + r.days_with_records + '</td><td class="num" data-label="' + esc(overviewWithout) + '">' + r.days_without_records +
         '</td><td class="num" data-label="On-time">' + r.on_time + '</td><td class="num" data-label="Late">' + r.late +
         '</td><td class="num" data-label="Total punches">' + r.total_punches + '</td>' +
         '<td><button class="btn" type="button" data-view="' + esc(r.user_id) + '">View report</button></td></tr>';
@@ -207,7 +212,7 @@
   }
   // Fetch + blob (never a bare link): a failed export must show a message, not a raw JSON page.
   async function download(fmt, button) {
-    var q = periodQuery() + (exportUserId ? '&user_id=' + encodeURIComponent(exportUserId) : '');
+    var q = periodQuery() + '&' + exportView + (exportUserId ? '&user_id=' + encodeURIComponent(exportUserId) : '');
     button.disabled = true;
     try {
       var res = await fetch(API + '/report.' + fmt + '?' + q);
@@ -227,7 +232,8 @@
     } finally { button.disabled = false; }
   }
   async function showReports(userId) {
-    var r = await api('/report?' + periodQuery() + (userId ? '&user_id=' + encodeURIComponent(userId) : ''));
+    exportView = viewQuery();
+    var r = await api('/report?' + periodQuery() + '&' + exportView + (userId ? '&user_id=' + encodeURIComponent(userId) : ''));
     if (!r.ok) { flash(r.data.error || 'Could not build the report.', 'err'); return; }
     exportLinks(userId);
     var reports = r.data.reports || [];
@@ -247,10 +253,10 @@
         '<td class="' + (d.check_out.length ? '' : 'dim') + '">' + times(d.check_out) + '</td>' +
         '<td class="arr ' + (d.arrival ? '' : 'dim') + '">' + arr + '</td><td class="note">' + esc(d.note_text) + '</td></tr>';
     }).join('');
-    return '<article class="sr"><div class="kicker">BIOMETRIC ATTENDANCE REPORT</div><div class="name">' + esc(r.employee.name) + '</div>' +
+    return '<article class="sr"><div class="kicker">' + esc(r.kicker) + '</div><div class="name">' + esc(r.employee.name) + '</div>' +
       '<div class="meta">' + esc(r.meta_line) + '</div>' +
       '<div class="rules">Attendance rules: ' + esc(r.rules.day_text) + ' | ' + esc(r.rules.night_text) + '</div><div class="sum">' +
-      '<div><b>' + s.days_with_records + '</b>Days with records</div><div><b>' + s.days_without_records + '</b>Days without records</div>' +
+      '<div><b>' + s.days_with_records + '</b>Days with records</div><div><b>' + s.days_without_records + '</b>' + esc(r.labels.days_without_records) + '</div>' +
       '<div><b class="green">' + s.on_time + '</b>On-time check-ins</div><div><b class="red">' + s.late + '</b>Late check-ins</div>' +
       '<div><b>' + s.total_punches + '</b>Total punches</div></div>' +
       '<div class="sr-scroll"><table><thead><tr><th>Work date</th><th>Day</th><th>Shift</th><th>Check in</th><th>Check out</th><th>Arrival</th><th>Record note</th></tr></thead><tbody>' +
@@ -374,6 +380,7 @@
       if ($('monthSelect').value !== '__range') loadOverview();
     });
     ['dateFrom', 'dateTo'].forEach(function (id) { $(id).addEventListener('change', function () { if ($('dateFrom').value && $('dateTo').value) loadOverview(); }); });
+    ['shiftSelect', 'sortSelect'].forEach(function (id) { $(id).addEventListener('change', loadOverview); });
     $('empSearch').addEventListener('input', function () { renderEmpSelect(); renderOverview(); });
     $('previewBtn').addEventListener('click', function () { showReports($('empSelect').value); });
     $('everyoneBtn').addEventListener('click', function () { $('empSelect').value = ''; showReports(''); });

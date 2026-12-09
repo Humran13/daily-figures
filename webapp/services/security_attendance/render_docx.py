@@ -44,7 +44,7 @@ def render_docx(reports):
     for index, report in enumerate(reports):
         if index:
             doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
-        _run(doc.add_paragraph(), "BIOMETRIC ATTENDANCE REPORT", size=8, bold=True, color="5A6673")
+        _run(doc.add_paragraph(), report["kicker"], size=8, bold=True, color="5A6673")
         _run(doc.add_paragraph(), report["employee"]["name"], size=22, bold=True, color=NAVY)
         _run(doc.add_paragraph(), report["meta_line"], size=9, color="6B7785")
         _run(doc.add_paragraph(), f"Attendance rules   {report['rules']['day_text']}   |   {report['rules']['night_text']}",
@@ -52,7 +52,7 @@ def render_docx(reports):
         s = report["summary"]
         cards = doc.add_table(rows=2, cols=5)
         for i, (value, label, colour) in enumerate((
-            (s["days_with_records"], "Days with records", NAVY), (s["days_without_records"], "Days without records", NAVY),
+            (s["days_with_records"], "Days with records", NAVY), (s["days_without_records"], report["labels"]["days_without_records"], NAVY),
             (s["on_time"], "On-time check-ins", "1B6B2F"), (s["late"], "Late check-ins", "B3261E"),
             (s["total_punches"], "Total punches", NAVY),
         )):
