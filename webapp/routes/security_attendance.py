@@ -200,12 +200,13 @@ def overview():
         reports = _reports(include_search=True)
     except (report_service.ReportPeriodError, report_service.ReportOptionError) as e:
         return jsonify({"error": str(e)}), 400
+    shift = report_service.normalise_shift(request.args.get("shift"))
     first = reports[0]["period"] if reports else None
     start, end, title = report_service.resolve_period(**_period_args())
     return jsonify({
         "period": first or {"title": title, "start": start.isoformat(), "end": end.isoformat(), "range_label": ""},
         "rows": [report_service.overview_row(r) for r in reports],
-        "shift_filter": reports[0]["shift_filter"] if reports else {"value": "all", "label": "All Shifts"},
+        "shift_filter": {"value": shift, "label": report_service.SHIFT_LABELS[shift]},
     })
 
 
